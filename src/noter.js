@@ -329,8 +329,16 @@ noter.clearTrash = () => {
 const LAYER_OFFSET = 30
 
 // Budget of random orders sort tries on top of the fixed ones (fewer when there are many notes).
-const SORT_BUDGET = 3000
+const SORT_BUDGET = 600
 const SORT_SEED = 12345
+
+// Sort also packs into narrower areas (shares of the screen width, same height), which gives column-first
+// layouts that still fit tightly; LEFT_PULL then rewards the layouts whose notes sit further left.
+const SORT_WIDTHS = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+
+// How strongly sort pulls the notes to the left, against leaving holes: 0 = the tightest layout wherever it
+// lies, 0.5 = slightly left, 1 = clearly left (about 2% more trapped space), 2 = strongly left.
+const LEFT_PULL = 1
 
 const containsRect = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h
 
@@ -484,29 +492,45 @@ const envelopeArea = (placed) => {
   return area
 }
 
-// Try every placement rule with the fixed orders and with seeded random orders (bigger notes still tend to go
-// first), and keep the layout with the fewest layers, then the smallest envelope.
+// Weight of the notes' area by how far right their centre is: smaller when the notes sit further left.
+const massRight = (placed) =>
+  placed.reduce((sum, { note, x }) => sum + (note.w + SPACING) * (note.h + SPACING) * (x + note.w / 2), 0)
+
+// Try every placement rule with the fixed orders and with seeded random orders (bigger or taller notes still
+// tend to go first), in the full area and in narrower ones. Keep the layout with the fewest layers, then the
+// lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left.
 const layoutNotes = (notes, width, height) => {
   const orders = ORDERS.map((order) => notes.slice().sort(order))
   const random = seededRandom(SORT_SEED)
-  const tries = Math.max(10, Math.min(100, Math.floor(SORT_BUDGET / notes.length)))
+  const tries = Math.max(5, Math.min(30, Math.floor(SORT_BUDGET / notes.length)))
 
   for (let i = 0; i < tries; i++) {
-    const weights = new Map(notes.map((note) => [note, note.w * note.h * (0.5 + random())]))
+    const size = i % 2 ? (note) => note.h : (note) => note.w * note.h
+    const weights = new Map(notes.map((note) => [note, size(note) * (0.5 + random())]))
     orders.push(notes.slice().sort((a, b) => weights.get(b) - weights.get(a)))
   }
 
+  const widest = Math.max(...notes.map((note) => note.w))
   let best = null
   let bestKey = null
 
-  for (const order of orders) {
-    for (const placement of PLACEMENTS) {
-      const layout = pack(order, width, height, placement)
-      const key = [layout.layers, envelopeArea(layout.placed)]
+  for (const share of SORT_WIDTHS) {
+    const areaWidth = Math.round(width * share)
 
-      if (!best || compareKeys(key, bestKey) < 0) {
-        best = layout
-        bestKey = key
+    // A narrower area must still hold every note; the full one always runs.
+    if (share < 1 && areaWidth < widest) {
+      continue
+    }
+
+    for (const order of orders) {
+      for (const placement of PLACEMENTS) {
+        const layout = pack(order, areaWidth, height, placement)
+        const key = [layout.layers, envelopeArea(layout.placed) + (LEFT_PULL * massRight(layout.placed)) / width]
+
+        if (!best || compareKeys(key, bestKey) < 0) {
+          best = layout
+          bestKey = key
+        }
       }
     }
   }
@@ -514,7 +538,7 @@ const layoutNotes = (notes, width, height) => {
   return best.placed
 }
 
-// Pack the current workspace's notes into the top-left corner of the screen, leaving as few holes as possible.
+// Pack the current workspace's notes into the top-left corner of the screen, leaning left, with few holes.
 noter.sort = (screenWidth, screenHeight) => {
   const workspace = currentWorkspace()
   const notes = noter.notes.filter((note) => note.workspace === workspace)
@@ -537,7 +561,7 @@ noter.sort = (screenWidth, screenHeight) => {
   noter.render()
   noter.save()
 
-  logger.debug('noter: Sorted notes using MaxRects packing')
+  logger.debug('noter: Sorted notes using MaxRects packing, pulled left')
 }
 
 /**

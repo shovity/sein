@@ -239,30 +239,48 @@ describe('sort layout', () => {
     }
   })
 
-  it('10 default notes form a gapless 3x4 block in the corner', async () => {
+  it('10 default notes fill the left column first, then start the next one at the top', async () => {
     const { sorted } = await sortSizes(Array(10).fill([300, 100]))
 
-    expectPacked(sorted, 1550, 900)
-    for (const n of sorted) {
-      expect([10, 320, 630]).toContain(n.x)
-      expect([10, 120, 230, 340]).toContain(n.y)
-    }
+    const positions = sorted.map(({ x, y }) => `${x},${y}`).sort()
+    const expected = [...[0, 1, 2, 3, 4, 5, 6, 7].map((row) => `10,${10 + row * 110}`), '320,10', '320,120'].sort()
+    expect(positions).toEqual(expected)
     expect(trappedSpace(sorted)).toEqual({ waste: 0, holes: 0 })
   })
 
+  it('leans left: the basic 6 notes stay in the left third of the screen', async () => {
+    // Packing for the fewest holes alone put them in a 1500px wide strip across the top.
+    const { sorted } = await sortSizes(SIZES)
+
+    expect(Math.max(...sorted.map((n) => n.x + n.w))).toBeLessThanOrEqual(520)
+  })
+
+  it('leans left on random workspaces: the notes are pulled into the left part of the screen', async () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const sizes = randomSizes(seed, 4 + (seed % 5))
+      const { sorted } = await sortSizes(sizes)
+      const area = sorted.reduce((sum, n) => sum + n.w * n.h, 0)
+      const centre = sorted.reduce((sum, n) => sum + (n.x + n.w / 2) * n.w * n.h, 0) / area
+
+      // A few notes take a small part of the 1550x900 screen: their area-weighted centre stays on its left side.
+      expect(centre, `seed ${seed}`).toBeLessThan(450)
+    }
+  })
+
   it.each([
-    ['the 6 notes of the basic layout', SIZES, 0],
-    ['one big note and many small ones', [[700, 600], ...Array(9).fill([300, 100]), [300, 150], [350, 120]], 0],
+    ['the 6 notes of the basic layout', SIZES, 0, 0.03],
+    ['one big note and many small ones', [[700, 600], ...Array(9).fill([300, 100]), [300, 150], [350, 120]], 0, 0.03],
     // Not every mix of sizes packs without any hole: one is allowed here.
-    ['mixed sizes', randomSizes(7, 9), 1],
-    ['many small notes', randomSizes(11, 20, { wMax: 360, hMax: 180 }), 0],
-  ])('leaves (almost) no hole up-left of the notes: %s', async (_, sizes, maxHoles) => {
+    ['mixed sizes', randomSizes(7, 9), 1, 0.03],
+    // The pull to the left trades a few small holes here.
+    ['many small notes', randomSizes(11, 20, { wMax: 360, hMax: 180 }), 2, 0.06],
+  ])('leaves (almost) no hole up-left of the notes: %s', async (_, sizes, maxHoles, maxWaste) => {
     const { sorted } = await sortSizes(sizes)
 
     expectPacked(sorted, 1550, 900)
     const { waste, holes } = trappedSpace(sorted)
     expect(holes).toBeLessThanOrEqual(maxHoles)
-    expect(waste).toBeLessThan(0.03)
+    expect(waste).toBeLessThan(maxWaste)
   })
 
   it('a narrow note next to a wide one does not leave a column gap on the left', async () => {
