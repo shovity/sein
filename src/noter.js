@@ -340,6 +340,8 @@ const SORT_WIDTHS = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
 
 // And into shorter areas (px cut off the bottom): a column that breaks a little earlier often leaves fewer
 // holes, as when dragging the sort button up a little.
+// Cuts up to 500px were tried on 560 varied workspaces: past 150px they won in under 2% of them, left as much
+// trapped space, and cost up to twice the time.
 const SORT_HEIGHT_CUTS = [0, 30, 60, 90, 120, 150]
 
 // How strongly sort pulls the notes to the left, against leaving holes: 0 = the tightest layout wherever it

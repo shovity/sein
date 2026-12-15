@@ -207,6 +207,94 @@ const randomSizes = (seed, count, { wMax = 500, hMax = 350 } = {}) => {
   ])
 }
 
+// Kinds of workspaces, from mostly default notes to big ones. Each takes a random() in [0, 1) and returns a size.
+const step = (random, lo, hi) => lo + Math.floor(random() * ((hi - lo) / 10 + 1)) * 10
+const SIZE_KINDS = {
+  'mostly default notes': (r) => (r() < 0.7 ? [300, 100] : [step(r, 300, 450), step(r, 100, 250)]),
+  'small': (r) => [step(r, 300, 400), step(r, 100, 200)],
+  'medium': (r) => [step(r, 300, 500), step(r, 100, 350)],
+  'big': (r) => [step(r, 400, 900), step(r, 250, 700)],
+  'mixed small, medium and big': (r) => {
+    const x = r()
+    if (x < 0.6) return [step(r, 300, 400), step(r, 100, 200)]
+    if (x < 0.9) return [step(r, 350, 550), step(r, 200, 400)]
+    return [step(r, 600, 900), step(r, 400, 700)]
+  },
+  'tall narrow and wide short': (r) =>
+    r() < 0.5 ? [step(r, 300, 360), step(r, 400, 700)] : [step(r, 600, 900), step(r, 100, 150)],
+}
+
+const seededRandom = (seed) => {
+  let state = seed
+  return () => {
+    state = (state * 1103515245 + 12345) % 2147483648
+    return state / 2147483648
+  }
+}
+
+// Two notes can share the 1550x900 screen (10px margin and gap) side by side or one above the other.
+const canShare = ([w1, h1], [w2, h2]) => w1 + w2 <= 1530 || h1 + h2 <= 880
+
+// `count` workspaces of a kind, each filling (notes plus gaps) 10% to 60% of the 1550x900 screen, and with no
+// two notes too big to share it.
+const sampleWorkspaces = (kind, count) => {
+  const random = seededRandom(1 + Object.keys(SIZE_KINDS).indexOf(kind) * 7919)
+  const workspaces = []
+
+  while (workspaces.length < count) {
+    const target = 0.1 + random() * 0.5
+    const sizes = []
+    let area = 0
+
+    while (area < target * 1550 * 900) {
+      const [w, h] = SIZE_KINDS[kind](random)
+      sizes.push([w, h])
+      area += (w + 10) * (h + 10)
+    }
+
+    const fits = sizes.every((a, i) => sizes.every((b, j) => i >= j || canShare(a, b)))
+
+    if (fits && area <= 0.65 * 1550 * 900 && sizes.length >= 2) {
+      workspaces.push(sizes)
+    }
+  }
+
+  return workspaces
+}
+
+// A workspace that tiles a W x H block exactly: the block (with 10px gaps) is cut at random, again and again,
+// into pieces no smaller than a note. So a layout with no trapped space at all exists.
+const puzzleWorkspace = (seed) => {
+  const random = seededRandom(seed)
+  const W = step(random, 700, 1540)
+  const H = step(random, 400, 890)
+  const pieces = []
+
+  // A piece is the note plus its 10px gap on the right and bottom.
+  const cut = (w, h, depth) => {
+    const canCutX = w >= 2 * 310
+    const canCutY = h >= 2 * 110
+
+    if ((!canCutX && !canCutY) || (depth > 1 && random() < 0.25)) {
+      pieces.push([w - 10, h - 10])
+      return
+    }
+
+    if (canCutX && (!canCutY || random() < w / (w + h))) {
+      const left = step(random, 310, w - 310)
+      cut(left, h, depth + 1)
+      cut(w - left, h, depth + 1)
+    } else {
+      const top = step(random, 110, h - 110)
+      cut(w, top, depth + 1)
+      cut(w, h - top, depth + 1)
+    }
+  }
+
+  cut(W + 10, H + 10, 0)
+  return { sizes: pieces, W, H }
+}
+
 const sortSizes = async (sizes, { area } = {}) => {
   const notes = sizes.map(([w, h], i) => makeNote({ w, h, x: (97 * i) % 1200, y: (61 * i) % 500 }))
   const app = await boot(notes)
@@ -348,6 +436,52 @@ describe('sort layout', () => {
     }
 
     expect(totalWaste / 20).toBeLessThan(0.02)
+  })
+
+  it.each(Object.keys(SIZE_KINDS))(
+    '8 workspaces of %s notes: packed, from the corner, little trapped space',
+    async (kind) => {
+      let waste = 0
+      let holes = 0
+
+      for (const sizes of sampleWorkspaces(kind, 8)) {
+        const { sorted } = await sortSizes(sizes)
+
+        expectPacked(sorted, 1550, 900)
+        expect(sorted.some((n) => n.x === 10 && n.y === 10)).toBe(true)
+
+        const trapped = trappedSpace(sorted)
+        waste += trapped.waste
+        holes += trapped.holes
+      }
+
+      // Measured: 0.6% to 2.3% trapped space and up to 0.4 holes per workspace, depending on the kind.
+      expect(waste / 8).toBeLessThan(0.035)
+      expect(holes / 8).toBeLessThanOrEqual(0.5)
+    },
+  )
+
+  it('20 puzzle workspaces that tile a block exactly: packed, with little trapped space', async () => {
+    let waste = 0
+    let holes = 0
+    let perfect = 0
+
+    for (let seed = 1; seed <= 20; seed++) {
+      const { sizes } = puzzleWorkspace(seed)
+      const { sorted } = await sortSizes(sizes)
+
+      expectPacked(sorted, 1550, 900)
+      const trapped = trappedSpace(sorted)
+      waste += trapped.waste
+      holes += trapped.holes
+      perfect += trapped.waste === 0
+    }
+
+    // Measured: 11 of 20 packed with no trapped space at all, 1.05% on average, 0.4 holes. The pull to the left
+    // may prefer a layout with a few holes to the exact tiling.
+    expect(perfect).toBeGreaterThanOrEqual(10)
+    expect(waste / 20).toBeLessThan(0.02)
+    expect(holes / 20).toBeLessThanOrEqual(0.5)
   })
 
   it('packs into the dragged area without holes', async () => {
