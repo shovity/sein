@@ -1,0 +1,194 @@
+import { describe, it, expect } from 'vitest'
+import { bootApp } from './helpers/bootApp'
+import { makeNote, NOW, DAY, SYNC_URL } from './helpers/fixtures'
+
+const SYNC_CONFIG = { log_level: 'error', number_of_workspace: 2, sync_url: SYNC_URL }
+
+const boot = ({ notes = [], localStorage = {}, fetch } = {}) =>
+  bootApp({
+    chromeLocal: { notes, version: NOW - DAY },
+    localStorage: { config: SYNC_CONFIG, last_clear_trash: NOW, ...localStorage },
+    fetch,
+  })
+
+const posts = (app) => app.fetch.requests.filter((r) => r.method === 'POST')
+const gets = (app) => app.fetch.requests.filter((r) => r.method === 'GET')
+
+describe('push', () => {
+  it('no sync_url means no requests', async () => {
+    const note = makeNote()
+    const app = await bootApp({ chromeLocal: { notes: [note], version: NOW - DAY } })
+
+    await app.typeInNote(note.id, 'changed')
+    await app.advance(5000)
+
+    expect(app.fetch.requests).toHaveLength(0)
+  })
+
+  it('boot pushes notes changed since push_date', async () => {
+    const old = makeNote({ updatedAt: NOW - 7200e3 })
+    const fresh = makeNote({ updatedAt: NOW - 600e3 })
+    const blank = makeNote({ updatedAt: NOW - 600e3, msg: '' })
+    const app = await boot({
+      notes: [old, fresh, blank],
+      localStorage: { push_date: NOW - 3600e3, pull_date: NOW },
+    })
+
+    const [request] = app.fetch.requests
+    expect(request).toMatchObject({ method: 'POST', url: 'https://sync.test/api' })
+    expect(request.headers).toMatchObject({ 'X-Secret': 's3cret', 'Content-Type': 'application/json' })
+    expect(request.body.notes.map((n) => n.id)).toEqual([fresh.id])
+    expect(request.body.notes[0]).toEqual(fresh)
+    expect(app.ls('push_date')).toBe(NOW)
+  })
+
+  it('nothing to push still advances push_date', async () => {
+    const old = makeNote({ updatedAt: NOW - 7200e3 })
+    const app = await boot({ notes: [old], localStorage: { push_date: NOW - 3600e3, pull_date: NOW } })
+
+    expect(posts(app)).toHaveLength(0)
+    expect(app.ls('push_date')).toBe(NOW)
+  })
+
+  it('edits are batched into one POST', async () => {
+    const note = makeNote()
+    const app = await boot({ notes: [note], localStorage: { push_date: NOW, pull_date: NOW } })
+    app.fetch.requests.length = 0
+
+    await app.typeInNote(note.id, 'one')
+    await app.advance(100)
+    await app.typeInNote(note.id, 'two')
+    await app.advance(100)
+    await app.typeInNote(note.id, 'three')
+    expect(posts(app)).toHaveLength(0)
+
+    await app.advance(5000)
+
+    expect(posts(app)).toHaveLength(1)
+    expect(posts(app)[0].body.notes).toEqual([expect.objectContaining({ id: note.id, msg: 'three' })])
+  })
+
+  it('server error on push still advances push_date', async () => {
+    const note = makeNote()
+    const app = await boot({ notes: [note], localStorage: { push_date: NOW, pull_date: NOW } })
+    app.fetch.respond('POST', { error: 'x' }, 500)
+    await app.advance(1000)
+
+    await app.typeInNote(note.id, 'lost')
+    const editedAt = Date.now()
+    await app.advance(5000)
+
+    expect(posts(app)).toHaveLength(1)
+    // CURRENT BEHAVIOR: push ignores the HTTP status, so a failed push is never retried.
+    expect(app.ls('push_date')).toBeGreaterThan(editedAt)
+  })
+})
+
+describe('pull', () => {
+  it('boot pulls with date and exclude', async () => {
+    const l1 = makeNote({ updatedAt: NOW - 1800e3 })
+    const l2 = makeNote({ updatedAt: NOW - 7200e3 })
+    const app = await boot({ notes: [l1, l2], localStorage: { push_date: NOW, pull_date: NOW - 3600e3 } })
+
+    const [request] = gets(app)
+    expect(request.url).toBe(`https://sync.test/api?date=${NOW - 3600e3}&exclude=${l1.id}:${NOW - 1800e3}`)
+    expect(request.headers).toMatchObject({ 'X-Secret': 's3cret' })
+  })
+
+  it('pull merges by newest updatedAt', async () => {
+    const l1 = makeNote({ msg: 'local', updatedAt: NOW - 1800e3 })
+    const l2 = makeNote({ msg: 'local', updatedAt: NOW - 7200e3 })
+    const l3 = makeNote({ msg: 'new from server', updatedAt: NOW - 60e3 })
+    const app = await boot({
+      notes: [l1, l2],
+      localStorage: { push_date: NOW, pull_date: NOW - 3600e3 },
+      fetch: {
+        GET: {
+          data: [
+            { raw: { ...l2, msg: 'server', updatedAt: NOW - 300e3 } },
+            { raw: l3 },
+            { raw: { ...l1, msg: 'stale', updatedAt: NOW - DAY } },
+          ],
+        },
+      },
+    })
+
+    const byId = Object.fromEntries(app.storedNotes().map((n) => [n.id, n]))
+    expect(byId[l1.id].msg).toBe('local')
+    expect(byId[l2.id].msg).toBe('server')
+    expect(byId[l3.id].msg).toBe('new from server')
+    expect(app.noteEl(l2.id).querySelector('.note-editor').innerHTML).toBe('server')
+    expect(app.renderedNoteIds().sort()).toEqual([l1.id, l2.id, l3.id].sort())
+    expect(app.ls('pull_date')).toBe(NOW)
+  })
+
+  it('pulled note of another workspace is stored but not rendered', async () => {
+    const remote = makeNote({ workspace: 1, updatedAt: NOW - 60e3 })
+    const app = await boot({
+      localStorage: { push_date: NOW, pull_date: NOW - 3600e3 },
+      fetch: { GET: { data: [{ raw: remote }] } },
+    })
+
+    expect(app.storedNotes().map((n) => n.id)).toEqual([remote.id])
+    expect(app.renderedNoteIds()).toEqual([])
+  })
+
+  it('pull within cooldown sends no GET', async () => {
+    const app = await boot({ notes: [makeNote()], localStorage: { push_date: NOW, pull_date: NOW - 1000 } })
+
+    expect(gets(app)).toHaveLength(0)
+  })
+
+  it('first pull with no pull_date', async () => {
+    const app = await boot({ notes: [makeNote({ updatedAt: NOW - 60e3 })], localStorage: { push_date: NOW } })
+
+    // CURRENT BEHAVIOR: exclude is empty because `updatedAt >= +undefined` (NaN) is always false.
+    expect(gets(app)[0].url).toBe('https://sync.test/api?date=0&exclude=')
+  })
+})
+
+describe('cross-tab sync', () => {
+  const bootWith = async () => {
+    const note = makeNote()
+    const app = await bootApp({
+      chromeLocal: { notes: [note], version: NOW - DAY },
+      localStorage: { last_clear_trash: NOW },
+    })
+    await app.advance(500)
+    return { app, note, version: app.chrome.storage.local.data.version }
+  }
+
+  it('newer version from another tab replaces notes', async () => {
+    const { app, version } = await bootWith()
+    const incoming = makeNote({ id: '9000' })
+
+    app.chrome.simulateExternalChange({ notes: { newValue: [incoming] }, version: { newValue: version + 1 } })
+    await app.advance(500)
+
+    expect(app.renderedNoteIds()).toEqual(['9000'])
+  })
+
+  it('equal version is ignored', async () => {
+    const { app, note, version } = await bootWith()
+
+    app.chrome.simulateExternalChange({
+      notes: { newValue: [makeNote({ id: '9000' })] },
+      version: { newValue: version },
+    })
+    await app.advance(500)
+
+    expect(app.renderedNoteIds()).toEqual([note.id])
+  })
+
+  it('non-local namespace is ignored', async () => {
+    const { app, note, version } = await bootWith()
+
+    app.chrome.simulateExternalChange(
+      { notes: { newValue: [makeNote({ id: '9000' })] }, version: { newValue: version + 1 } },
+      'sync',
+    )
+    await app.advance(500)
+
+    expect(app.renderedNoteIds()).toEqual([note.id])
+  })
+})
