@@ -349,10 +349,6 @@ const SORT_HEIGHT_CUTS = [0, 30, 60, 90, 120, 150]
 // fewer exact tilings), 2 = strongly left.
 const LEFT_PULL = 0.5
 
-// Many small holes are better than one big one: the area of the biggest empty rectangle left inside the
-// staircase counts this many times more on top of the envelope (which already counts it once).
-const HOLE_PENALTY = 4
-
 const containsRect = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h
 
 // The free rectangles once `rect` is taken: each one it cuts splits into up to 4 maximal pieces, then pieces
@@ -440,29 +436,10 @@ const addCorner = (steps, x, y) => {
 
 const stepsArea = (steps) => steps.reduce((area, step, i) => area + (step.x - (steps[i - 1]?.x ?? 0)) * step.y, 0)
 
-// Area of the biggest empty rectangle inside the staircase: the free rectangles of the first layer cut to each of
-// its steps [0, x] x [0, y].
-const biggestHole = (free, steps) => {
-  let biggest = 0
-
-  for (const f of free) {
-    for (const step of steps) {
-      const w = Math.min(f.x + f.w, step.x) - f.x
-      const h = Math.min(f.y + f.h, step.y) - f.y
-
-      if (w > 0 && h > 0) {
-        biggest = Math.max(biggest, w * h)
-      }
-    }
-  }
-
-  return biggest
-}
-
 // Pack `notes` in this order. A note goes into the first layer with room for it; a new layer is opened when
 // none has; a note that still finds no room goes to the top-left corner, over the others, and counts as one
-// more layer. Returns { placed: [{ note, x, y }], layers, envelope, mass, hole }: the layer count, the staircase
-// area, the notes' area weighted by their centre x, and the biggest hole. Returns null as soon as `giveUp(count, layers, envelope, mass)`
+// more layer. Returns { placed: [{ note, x, y }], layers, envelope, mass }: the layer count, the staircase area
+// and the notes' area weighted by their centre x. Returns null as soon as `giveUp(count, layers, envelope, mass)`
 // is true after the first `count` notes are placed.
 const pack = (notes, width, height, placement, giveUp) => {
   const layers = []
@@ -532,13 +509,7 @@ const pack = (notes, width, height, placement, giveUp) => {
     }
   }
 
-  return {
-    placed,
-    layers: layers.length + stacked,
-    envelope: stepsArea(steps),
-    mass,
-    hole: biggestHole(layers[0], steps),
-  }
+  return { placed, layers: layers.length + stacked, envelope: stepsArea(steps), mass }
 }
 
 // The areas sort packs into: every width share with every height cut, as long as the area still holds the
@@ -582,8 +553,7 @@ const sortOrders = (notes, tries) => {
 }
 
 // Try every placement rule with every order in every area, and keep the layout with the fewest layers, then
-// the lowest cost: the envelope (holes up-left of the notes), plus LEFT_PULL times the pull to the left, plus
-// HOLE_PENALTY times the biggest hole.
+// the lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left.
 const layoutNotes = (notes, width, height) => {
   const areas = sortAreas(notes, width, height)
   const packsPerOrder = areas.length * PLACEMENTS.length
@@ -591,11 +561,10 @@ const layoutNotes = (notes, width, height) => {
   const orders = sortOrders(notes, Math.max(1, Math.min(SORT_TRIES, tries)))
   const cost = (envelope, mass) => envelope + (LEFT_PULL * mass) / width
 
-  // Without the hole penalty, the cost only grows as notes are added: the envelope never shrinks (and when the best layout has a single
+  // The cost only grows as notes are added: the envelope never shrinks (and when the best layout has a single
   // layer, any layout that can still beat it has one too, where no notes overlap, so its envelope holds at least
   // all their area), and every note left adds at least its weight at the leftmost possible x. So a layout is
-  // dropped once this lower bound reaches the best cost (the penalty only adds to it): the result is the same,
-  // with much less packing.
+  // dropped once this lower bound reaches the best cost: the result is the same, with much less packing.
   const totalArea = notes.reduce((sum, note) => sum + (note.w + SPACING) * (note.h + SPACING), 0)
   const leastMassLeft = orders.map((order) =>
     order.reduceRight(
@@ -620,14 +589,9 @@ const layoutNotes = (notes, width, height) => {
       for (const placement of PLACEMENTS) {
         const layout = pack(order, area.width, area.height, placement, giveUp)
 
-        if (!layout) {
-          continue
-        }
-
-        const total = cost(layout.envelope, layout.mass) + HOLE_PENALTY * layout.hole
-
-        if (!best || layout.layers < best.layers || (layout.layers === best.layers && total < best.cost)) {
-          best = { ...layout, cost: total }
+        if (layout) {
+          // Not given up: fewer layers than the best, or the same and a lower cost.
+          best = { ...layout, cost: cost(layout.envelope, layout.mass) }
         }
       }
     }
