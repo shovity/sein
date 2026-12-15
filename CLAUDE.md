@@ -13,9 +13,12 @@ yarn dev      # webpack --watch, development mode (inline source maps)
 yarn build    # production bundle
 yarn lint     # eslint . --fix
 yarn format   # prettier --write .
+yarn test     # vitest run (jsdom)
 ```
 
-There are no tests. To try changes, load the `app/` directory as an unpacked extension in `chrome://extensions` and reload it after a build.
+`yarn test` runs the Vitest + jsdom suite in `test/`. The tests are characterization tests: they pin the current behavior as a safety net for refactoring. Each test boots the real app through `test/helpers/bootApp.js`, which loads the markup of `app/index.html`, installs fake `chrome` (`fakeChrome.js`) and `fetch` (`fakeFetch.js`) objects with fake timers, and imports `src/index.js`. Tests act and assert only through the DOM, `chrome.storage.local`, localStorage and recorded requests, and never import internal modules, so internals can change freely. Behavior that looks like a bug but is pinned as-is carries a `// CURRENT BEHAVIOR:` comment. jsdom under Vitest has no `window.<id>` named access, so `bootApp` defines those getters itself.
+
+To try changes by hand, load the `app/` directory as an unpacked extension in `chrome://extensions` and reload it after a build.
 
 Webpack bundles `src/index.js` into `app/js/index.bundle.js`. The bundle is committed on purpose, so that a fresh `git clone` can be loaded as an extension without building. After changing anything in `src/`, run `yarn build` (production, not `dev`) and commit the updated bundle together with the source change.
 
