@@ -248,11 +248,52 @@ describe('sort layout', () => {
     expect(trappedSpace(sorted)).toEqual({ waste: 0, holes: 0 })
   })
 
-  it('leans left: the basic 6 notes stay in the left third of the screen', async () => {
+  it('leans left: the basic 6 notes stay in the left 40% of the screen', async () => {
     // Packing for the fewest holes alone put them in a 1500px wide strip across the top.
     const { sorted } = await sortSizes(SIZES)
 
-    expect(Math.max(...sorted.map((n) => n.x + n.w))).toBeLessThanOrEqual(520)
+    expect(Math.max(...sorted.map((n) => n.x + n.w))).toBeLessThanOrEqual(620)
+  })
+
+  it.each([
+    // Packed into the full height only, these left 7.6% trapped space and one hole, and 13.6% and three holes.
+    [
+      '5 notes',
+      [
+        [500, 100],
+        [350, 250],
+        [360, 310],
+        [420, 330],
+        [470, 200],
+      ],
+      0,
+      0.03,
+    ],
+    [
+      '11 notes',
+      [
+        [500, 250],
+        [370, 310],
+        [430, 320],
+        [350, 340],
+        [420, 240],
+        [340, 190],
+        [400, 210],
+        [500, 260],
+        [330, 240],
+        [370, 230],
+        [320, 220],
+      ],
+      2,
+      0.05,
+    ],
+  ])('also tries shorter areas, which leave fewer holes: %s', async (_, sizes, maxHoles, maxWaste) => {
+    const { sorted } = await sortSizes(sizes)
+
+    expectPacked(sorted, 1550, 900)
+    const { waste, holes } = trappedSpace(sorted)
+    expect(holes).toBeLessThanOrEqual(maxHoles)
+    expect(waste).toBeLessThan(maxWaste)
   })
 
   it('leans left on random workspaces: the notes are pulled into the left part of the screen', async () => {
@@ -314,6 +355,29 @@ describe('sort layout', () => {
 
     expectPacked(sorted, 900, 600)
     expect(trappedSpace(sorted, 900, 600).holes).toBe(0)
+  })
+
+  it('never stacks notes that fit the dragged area', async () => {
+    // A narrower trial area may run out of room; a layout stacking notes there must not win over a real one.
+    const { sorted } = await sortSizes(
+      [
+        [340, 330],
+        [310, 200],
+        [340, 120],
+      ],
+      { area: [900, 600] },
+    )
+
+    expectPacked(sorted, 900, 600)
+  })
+
+  it('small workspaces in a dragged area: no overlap, inside the area', async () => {
+    for (let seed = 1; seed <= 15; seed++) {
+      const { sorted } = await sortSizes(randomSizes(seed, 2 + (seed % 3), { wMax: 400, hMax: 250 }), {
+        area: [900, 600],
+      })
+      expectPacked(sorted, 900, 600)
+    }
   })
 
   it('a note bigger than the dragged area goes to the top-left corner', async () => {

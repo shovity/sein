@@ -328,13 +328,19 @@ noter.clearTrash = () => {
 // Offset of each extra layer, used when the notes do not all fit, so the notes underneath stay visible.
 const LAYER_OFFSET = 30
 
-// Budget of random orders sort tries on top of the fixed ones (fewer when there are many notes).
-const SORT_BUDGET = 600
+// Random orders sort tries on top of the fixed ones, in every area. Fewer when there are many notes, so that
+// all the packing stays under SORT_BUDGET note placements.
+const SORT_TRIES = 30
+const SORT_BUDGET = 1e5
 const SORT_SEED = 12345
 
-// Sort also packs into narrower areas (shares of the screen width, same height), which gives column-first
-// layouts that still fit tightly; LEFT_PULL then rewards the layouts whose notes sit further left.
+// Sort also packs into narrower areas (shares of the screen width), which gives column-first layouts that
+// still fit tightly; LEFT_PULL then rewards the layouts whose notes sit further left.
 const SORT_WIDTHS = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+
+// And into shorter areas (px cut off the bottom): a column that breaks a little earlier often leaves fewer
+// holes, as when dragging the sort button up a little.
+const SORT_HEIGHT_CUTS = [0, 30, 60, 90, 120, 150]
 
 // How strongly sort pulls the notes to the left, against leaving holes: 0 = the tightest layout wherever it
 // lies, 0.5 = slightly left, 1 = clearly left (about 2% more trapped space), 2 = strongly left.
@@ -414,12 +420,31 @@ const seededRandom = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
 
+// The staircase up-left of the notes: the union of [0, x] x [0, y] over the notes' bottom-right corners
+// (notes inflated by SPACING). Its area is the notes' own area plus every hole left above or left of them: the
+// smaller, the tighter the notes sit in the corner. Kept as its outer corners, x ascending (so y descending).
+const addCorner = (steps, x, y) => {
+  if (steps.some((step) => step.x >= x && step.y >= y)) {
+    return steps
+  }
+
+  return [...steps.filter((step) => step.x > x || step.y > y), { x, y }].sort((a, b) => a.x - b.x)
+}
+
+const stepsArea = (steps) => steps.reduce((area, step, i) => area + (step.x - (steps[i - 1]?.x ?? 0)) * step.y, 0)
+
 // Pack `notes` in this order. A note goes into the first layer with room for it; a new layer is opened when
-// none has; a note bigger than the bin goes to the top-left corner. Returns [{ note, x, y }] and the layer count.
-const pack = (notes, width, height, placement) => {
+// none has; a note that still finds no room goes to the top-left corner, over the others, and counts as one
+// more layer. Returns { placed: [{ note, x, y }], layers, envelope, mass }: the layer count, the staircase area
+// and the notes' area weighted by their centre x. Returns null as soon as `giveUp(count, layers, envelope, mass)`
+// is true after the first `count` notes are placed.
+const pack = (notes, width, height, placement, giveUp) => {
   const layers = []
   const box = { w: 0, h: 0 }
   const placed = []
+  let steps = []
+  let mass = 0
+  let stacked = 0
 
   const addLayer = () => {
     const offset = layers.length * LAYER_OFFSET
@@ -460,7 +485,10 @@ const pack = (notes, width, height, placement) => {
       spot = findSpot(layers.length - 1, w, h)
     }
 
-    spot ||= { layer: 0, x: SPACING, y: SPACING }
+    if (!spot) {
+      spot = { layer: 0, x: SPACING, y: SPACING }
+      stacked++
+    }
 
     layers[spot.layer] = splitFree(layers[spot.layer], { x: spot.x, y: spot.y, w, h })
 
@@ -470,39 +498,42 @@ const pack = (notes, width, height, placement) => {
     }
 
     placed.push({ note, x: spot.x, y: spot.y })
+    steps = addCorner(steps, spot.x + w, spot.y + h)
+    mass += w * h * (spot.x + note.w / 2)
+
+    if (giveUp(placed.length, layers.length + stacked, stepsArea(steps), mass)) {
+      return null
+    }
   }
 
-  return { placed, layers: layers.length }
+  return { placed, layers: layers.length + stacked, envelope: stepsArea(steps), mass }
 }
 
-// Area of the staircase up-left of the notes (the union of [0, x + w] x [0, y + h]): the notes' own area
-// plus every hole left above or left of them. The smaller it is, the tighter the notes sit in the corner.
-const envelopeArea = (placed) => {
-  const corners = placed
-    .map(({ note, x, y }) => [x + note.w + SPACING, y + note.h + SPACING])
-    .sort((a, b) => b[0] - a[0])
-  let area = 0
-  let maxY = 0
+// The areas sort packs into: every width share with every height cut, as long as the area still holds the
+// widest and the tallest note. The full area always comes first.
+const sortAreas = (notes, width, height) => {
+  const widest = Math.max(...notes.map((note) => note.w))
+  const tallest = Math.max(...notes.map((note) => note.h))
+  const areas = []
 
-  corners.forEach(([x, y], i) => {
-    maxY = Math.max(maxY, y)
-    area += (x - (corners[i + 1]?.[0] ?? 0)) * maxY
-  })
+  for (const cut of SORT_HEIGHT_CUTS) {
+    for (const share of SORT_WIDTHS) {
+      const area = { width: Math.round(width * share), height: height - cut }
 
-  return area
+      if ((!cut && share === 1) || (area.width >= widest && area.height >= tallest)) {
+        areas.push(area)
+      }
+    }
+  }
+
+  return areas
 }
 
-// Weight of the notes' area by how far right their centre is: smaller when the notes sit further left.
-const massRight = (placed) =>
-  placed.reduce((sum, { note, x }) => sum + (note.w + SPACING) * (note.h + SPACING) * (x + note.w / 2), 0)
-
-// Try every placement rule with the fixed orders and with seeded random orders (bigger or taller notes still
-// tend to go first), in the full area and in narrower ones. Keep the layout with the fewest layers, then the
-// lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left.
-const layoutNotes = (notes, width, height) => {
+// The orders sort tries: the fixed ones, then seeded random ones (bigger or taller notes still tend to go
+// first). Orders that only swap notes of the same size give the same layout: only the first is kept.
+const sortOrders = (notes, tries) => {
   const orders = ORDERS.map((order) => notes.slice().sort(order))
   const random = seededRandom(SORT_SEED)
-  const tries = Math.max(5, Math.min(30, Math.floor(SORT_BUDGET / notes.length)))
 
   for (let i = 0; i < tries; i++) {
     const size = i % 2 ? (note) => note.h : (note) => note.w * note.h
@@ -510,26 +541,54 @@ const layoutNotes = (notes, width, height) => {
     orders.push(notes.slice().sort((a, b) => weights.get(b) - weights.get(a)))
   }
 
-  const widest = Math.max(...notes.map((note) => note.w))
+  const seen = new Set()
+
+  return orders.filter((order) => {
+    const sizes = order.map((note) => `${note.w}x${note.h}`).join()
+    return !seen.has(sizes) && seen.add(sizes)
+  })
+}
+
+// Try every placement rule with every order in every area, and keep the layout with the fewest layers, then
+// the lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left.
+const layoutNotes = (notes, width, height) => {
+  const areas = sortAreas(notes, width, height)
+  const packsPerOrder = areas.length * PLACEMENTS.length
+  const tries = Math.floor(SORT_BUDGET / (notes.length * packsPerOrder)) - ORDERS.length
+  const orders = sortOrders(notes, Math.max(1, Math.min(SORT_TRIES, tries)))
+  const cost = (envelope, mass) => envelope + (LEFT_PULL * mass) / width
+
+  // The cost only grows as notes are added: the envelope never shrinks (and when the best layout has a single
+  // layer, any layout that can still beat it has one too, where no notes overlap, so its envelope holds at least
+  // all their area), and every note left adds at least its weight at the leftmost possible x. So a layout is
+  // dropped once this lower bound reaches the best cost: the result is the same, with much less packing.
+  const totalArea = notes.reduce((sum, note) => sum + (note.w + SPACING) * (note.h + SPACING), 0)
+  const leastMassLeft = orders.map((order) =>
+    order.reduceRight(
+      (least, note) => [least[0] + (note.w + SPACING) * (note.h + SPACING) * (SPACING + note.w / 2), ...least],
+      [0],
+    ),
+  )
+
   let best = null
-  let bestKey = null
 
-  for (const share of SORT_WIDTHS) {
-    const areaWidth = Math.round(width * share)
+  for (const area of areas) {
+    for (const [index, order] of orders.entries()) {
+      const giveUp = (count, layers, envelope, mass) => {
+        if (!best || layers < best.layers) {
+          return false
+        }
 
-    // A narrower area must still hold every note; the full one always runs.
-    if (share < 1 && areaWidth < widest) {
-      continue
-    }
+        const leastEnvelope = best.layers === 1 ? Math.max(envelope, totalArea) : envelope
+        return layers > best.layers || cost(leastEnvelope, mass + leastMassLeft[index][count]) >= best.cost
+      }
 
-    for (const order of orders) {
       for (const placement of PLACEMENTS) {
-        const layout = pack(order, areaWidth, height, placement)
-        const key = [layout.layers, envelopeArea(layout.placed) + (LEFT_PULL * massRight(layout.placed)) / width]
+        const layout = pack(order, area.width, area.height, placement, giveUp)
 
-        if (!best || compareKeys(key, bestKey) < 0) {
-          best = layout
-          bestKey = key
+        if (layout) {
+          // Not given up: fewer layers than the best, or the same and a lower cost.
+          best = { ...layout, cost: cost(layout.envelope, layout.mass) }
         }
       }
     }
