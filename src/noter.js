@@ -9,7 +9,7 @@ const DAY = 864e5
 const TRASH_TTL = 30 * DAY
 const CLEAR_TRASH_COOLDOWN = 8e7
 
-// Gap kept between notes by sort, also the step of its position search: must be > 0.
+// Gap kept between notes by sort, and its margin from the top and left edges.
 const SPACING = 10
 
 // Size of the bottom-right corner of an editor that starts a resize.
@@ -318,136 +318,226 @@ noter.clearTrash = () => {
 /**
  * Sort helpers
  * ============
+ *
+ * Notes are packed with MaxRects: the free space is a list of maximal free rectangles, so a note can fill any
+ * hole left between the notes placed before it. Each note is inflated by SPACING on its right and bottom and
+ * packed into the bin [SPACING, width + SPACING) x [SPACING, height + SPACING): that keeps SPACING between
+ * notes and as the top and left margin, with x + w <= width and y + h <= height.
  */
 
-const overlaps = (a, b) =>
-  a.x < b.x + b.w + SPACING && a.x + a.w + SPACING > b.x && a.y < b.y + b.h + SPACING && a.y + a.h + SPACING > b.y
+// Offset of each extra layer, used when the notes do not all fit, so the notes underneath stay visible.
+const LAYER_OFFSET = 30
 
-// How far right `note` must move to clear the placed notes it overlaps (it may still overlap others).
-const overlapShift = (note, placed) => {
-  let shift = 0
+// Budget of random orders sort tries on top of the fixed ones (fewer when there are many notes).
+const SORT_BUDGET = 3000
+const SORT_SEED = 12345
 
-  for (const other of placed) {
-    if (overlaps(note, other)) {
-      shift = Math.max(shift, other.x + other.w + SPACING - note.x)
+const containsRect = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h
+
+// The free rectangles once `rect` is taken: each one it cuts splits into up to 4 maximal pieces, then pieces
+// inside another piece are dropped.
+const splitFree = (free, rect) => {
+  const pieces = []
+
+  for (const f of free) {
+    if (rect.x >= f.x + f.w || rect.x + rect.w <= f.x || rect.y >= f.y + f.h || rect.y + rect.h <= f.y) {
+      pieces.push(f)
+      continue
+    }
+
+    if (rect.x > f.x) {
+      pieces.push({ x: f.x, y: f.y, w: rect.x - f.x, h: f.h })
+    }
+
+    if (rect.x + rect.w < f.x + f.w) {
+      pieces.push({ x: rect.x + rect.w, y: f.y, w: f.x + f.w - rect.x - rect.w, h: f.h })
+    }
+
+    if (rect.y > f.y) {
+      pieces.push({ x: f.x, y: f.y, w: f.w, h: rect.y - f.y })
+    }
+
+    if (rect.y + rect.h < f.y + f.h) {
+      pieces.push({ x: f.x, y: rect.y + rect.h, w: f.w, h: f.y + f.h - rect.y - rect.h })
     }
   }
 
-  return shift
+  return pieces.filter(
+    (a, i) => !pieces.some((b, j) => j !== i && containsRect(b, a) && (!containsRect(a, b) || j < i)),
+  )
 }
 
-// First free position on the SPACING grid, scanning rows top to bottom, each row left to right.
-// Leaves `note` there and returns true, or returns false.
-const findFreePosition = (note, placed, screenWidth, screenHeight) => {
-  for (let y = SPACING; y <= screenHeight - note.h; y += SPACING) {
-    let x = SPACING
-
-    while (x <= screenWidth - note.w) {
-      note.x = x
-      note.y = y
-
-      // Every grid x left of the right edge (plus gap) of an overlapping note overlaps it as well, so the scan
-      // jumps to the first grid x past it: the same result as testing each grid x, with far fewer tests.
-      let skipTo = 0
-
-      for (const other of placed) {
-        if (overlaps(note, other)) {
-          skipTo = Math.max(skipTo, other.x + other.w + SPACING)
-        }
-      }
-
-      if (!skipTo) {
-        return true
-      }
-
-      x = SPACING + Math.ceil((skipTo - SPACING) / SPACING) * SPACING
+// Lexicographic order of two keys (arrays of numbers): smaller wins.
+const compareKeys = (a, b) => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return a[i] - b[i]
     }
   }
 
-  return false
+  return 0
 }
 
-// Pack the current workspace's notes into the screen: columns from left to right, tallest notes first.
+// Rank of a free spot for a note of inflated size w x h: smaller wins. `box` is the extent of the notes
+// placed so far in the first layer, `binW` x `binH` the extent of the bin.
+const PLACEMENTS = [
+  // Topmost row first, then leftmost.
+  (x, y) => [y, x],
+  // Leftmost column first, then topmost.
+  (x, y) => [x, y],
+  // Smallest bounding box relative to the bin (a block growing from the corner), then top-left inside it.
+  (x, y, w, h, box, binW, binH) => [Math.max(Math.max(box.w, x + w) / binW, Math.max(box.h, y + h) / binH), y, x],
+]
+
+const ORDERS = [
+  (a, b) => b.h - a.h || b.w - a.w,
+  (a, b) => b.w * b.h - a.w * a.h || b.h - a.h,
+  (a, b) => b.w - a.w || b.h - a.h,
+  (a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h) || b.w * b.h - a.w * a.h,
+]
+
+// Seeded random numbers (mulberry32): sort tries the same orders every time, so the same notes always get
+// the same layout.
+const seededRandom = (seed) => () => {
+  seed = (seed + 0x6d2b79f5) >>> 0
+  let t = seed
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+
+// Pack `notes` in this order. A note goes into the first layer with room for it; a new layer is opened when
+// none has; a note bigger than the bin goes to the top-left corner. Returns [{ note, x, y }] and the layer count.
+const pack = (notes, width, height, placement) => {
+  const layers = []
+  const box = { w: 0, h: 0 }
+  const placed = []
+
+  const addLayer = () => {
+    const offset = layers.length * LAYER_OFFSET
+    layers.push([{ x: SPACING + offset, y: SPACING + offset, w: width - offset, h: height - offset }])
+  }
+
+  const findSpot = (layer, w, h) => {
+    let spot = null
+
+    for (const f of layers[layer]) {
+      if (f.w < w || f.h < h) {
+        continue
+      }
+
+      const rank = placement(f.x, f.y, w, h, box, width + SPACING, height + SPACING)
+
+      if (!spot || compareKeys(rank, spot.rank) < 0) {
+        spot = { layer, x: f.x, y: f.y, rank }
+      }
+    }
+
+    return spot
+  }
+
+  addLayer()
+
+  for (const note of notes) {
+    const w = note.w + SPACING
+    const h = note.h + SPACING
+    let spot = null
+
+    for (let layer = 0; layer < layers.length && !spot; layer++) {
+      spot = findSpot(layer, w, h)
+    }
+
+    if (!spot && layers.length * LAYER_OFFSET + w <= width && layers.length * LAYER_OFFSET + h <= height) {
+      addLayer()
+      spot = findSpot(layers.length - 1, w, h)
+    }
+
+    spot ||= { layer: 0, x: SPACING, y: SPACING }
+
+    layers[spot.layer] = splitFree(layers[spot.layer], { x: spot.x, y: spot.y, w, h })
+
+    if (spot.layer === 0) {
+      box.w = Math.max(box.w, spot.x + w)
+      box.h = Math.max(box.h, spot.y + h)
+    }
+
+    placed.push({ note, x: spot.x, y: spot.y })
+  }
+
+  return { placed, layers: layers.length }
+}
+
+// Area of the staircase up-left of the notes (the union of [0, x + w] x [0, y + h]): the notes' own area
+// plus every hole left above or left of them. The smaller it is, the tighter the notes sit in the corner.
+const envelopeArea = (placed) => {
+  const corners = placed
+    .map(({ note, x, y }) => [x + note.w + SPACING, y + note.h + SPACING])
+    .sort((a, b) => b[0] - a[0])
+  let area = 0
+  let maxY = 0
+
+  corners.forEach(([x, y], i) => {
+    maxY = Math.max(maxY, y)
+    area += (x - (corners[i + 1]?.[0] ?? 0)) * maxY
+  })
+
+  return area
+}
+
+// Try every placement rule with the fixed orders and with seeded random orders (bigger notes still tend to go
+// first), and keep the layout with the fewest layers, then the smallest envelope.
+const layoutNotes = (notes, width, height) => {
+  const orders = ORDERS.map((order) => notes.slice().sort(order))
+  const random = seededRandom(SORT_SEED)
+  const tries = Math.max(10, Math.min(100, Math.floor(SORT_BUDGET / notes.length)))
+
+  for (let i = 0; i < tries; i++) {
+    const weights = new Map(notes.map((note) => [note, note.w * note.h * (0.5 + random())]))
+    orders.push(notes.slice().sort((a, b) => weights.get(b) - weights.get(a)))
+  }
+
+  let best = null
+  let bestKey = null
+
+  for (const order of orders) {
+    for (const placement of PLACEMENTS) {
+      const layout = pack(order, width, height, placement)
+      const key = [layout.layers, envelopeArea(layout.placed)]
+
+      if (!best || compareKeys(key, bestKey) < 0) {
+        best = layout
+        bestKey = key
+      }
+    }
+  }
+
+  return best.placed
+}
+
+// Pack the current workspace's notes into the top-left corner of the screen, leaving as few holes as possible.
 noter.sort = (screenWidth, screenHeight) => {
   const workspace = currentWorkspace()
-  const unplaced = noter.notes.filter((note) => note.workspace === workspace).sort((a, b) => b.h - a.h)
+  const notes = noter.notes.filter((note) => note.workspace === workspace)
 
-  if (!unplaced.length) {
+  if (!notes.length) {
     return
   }
 
   screenWidth ||= holder.w_w - 50
   screenHeight ||= holder.w_h
 
-  const placed = []
-  let currentX = SPACING
-  let currentY = SPACING
-
-  const place = (index) => {
-    placed.push(unplaced.splice(index, 1)[0])
-  }
-
-  while (unplaced.length) {
-    // Below the last note of the current column, the tallest note that fits. A note pushed right by an
-    // overlap must still fit the screen width.
-    const index = unplaced.findIndex((note) => {
-      if (currentY + note.h + SPACING > screenHeight) {
-        return false
-      }
-
-      note.x = currentX
-      note.y = currentY
-
-      const shift = overlapShift(note, placed)
-      note.x += shift
-
-      return shift === 0 || note.x + note.w <= screenWidth
-    })
-
-    if (index !== -1) {
-      currentY += unplaced[index].h + SPACING
-      place(index)
-      continue
-    }
-
-    // The column is full: start a new one at the first free position for the tallest remaining note.
-    const note = unplaced[0]
-    let found = findFreePosition(note, placed, screenWidth, screenHeight)
-
-    if (!found) {
-      note.x = SPACING
-      note.y = SPACING
-
-      const shift = overlapShift(note, placed)
-
-      if (shift > 0 && note.x + shift + note.w <= screenWidth) {
-        note.x += shift
-        found = true
-      }
-    }
-
-    if (found) {
-      currentX = note.x
-      currentY = note.y + note.h + SPACING
-    } else {
-      note.x = Math.floor(Math.random() * (screenWidth - note.w - SPACING)) + SPACING
-      note.y = Math.floor(Math.random() * (screenHeight - note.h - SPACING)) + SPACING
-      currentX = SPACING
-    }
-
-    place(0)
-  }
-
   const now = Date.now()
 
-  for (const note of placed) {
+  for (const { note, x, y } of layoutNotes(notes, screenWidth, screenHeight)) {
+    note.x = x
+    note.y = y
     note.updatedAt = now
   }
 
   noter.render()
   noter.save()
 
-  logger.debug('noter: Sorted notes using column-based packing algorithm with overlap shifting')
+  logger.debug('noter: Sorted notes using MaxRects packing')
 }
 
 /**
