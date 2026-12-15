@@ -173,6 +173,36 @@ describe('note lifecycle', () => {
     expect(stored(app, note.id)).toMatchObject({ w: 300, h: 100, updatedAt: note.updatedAt })
   })
 
+  it('right mouse button does not start a drag', async () => {
+    const note = makeNote({ x: 100, y: 100 })
+    const app = await boot([note])
+    const controls = `#noteid_${note.id} .note-controls`
+
+    await app.mouse('mousedown', controls, { clientX: 110, clientY: 110, button: 2 })
+    await app.mouse('mousemove', null, { clientX: 500, clientY: 300 })
+    await app.mouse('mouseup', null, { clientX: 500, clientY: 300 })
+
+    expect(stored(app, note.id)).toMatchObject({ x: 100, y: 100, updatedAt: note.updatedAt })
+  })
+
+  it('note follows the mouse while dragging, kept 20px inside the viewport', async () => {
+    const note = makeNote({ x: 100, y: 100 })
+    const app = await boot([note])
+    const controls = `#noteid_${note.id} .note-controls`
+
+    await app.mouse('mousedown', controls, { clientX: 110, clientY: 110 })
+    await app.mouse('mousemove', null, { clientX: 500, clientY: 300 })
+    await app.advance(20)
+    expect(app.notePosition(note.id)).toEqual({ x: 490, y: 290 })
+
+    await app.mouse('mousemove', null, { clientX: 5000, clientY: -50 })
+    await app.advance(20)
+    expect(app.notePosition(note.id)).toEqual({ x: 1580, y: 0 })
+
+    // Nothing is saved until the mouse is released.
+    expect(stored(app, note.id)).toMatchObject({ x: 100, y: 100 })
+  })
+
   it('drag moves note and clamps to viewport', async () => {
     const note = makeNote({ x: 100, y: 100 })
     const app = await boot([note])

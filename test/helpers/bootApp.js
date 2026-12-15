@@ -20,14 +20,29 @@ const FAKED_TIMERS = [
 
 // Listeners added during a boot survive into the next boot in the same test file (window, document and
 // <html> outlive a boot), so every addEventListener call is tracked and undone by cleanupApp.
+// Under Vitest, `window.addEventListener` is a bound copy on the global object, not the EventTarget prototype
+// method, so both are wrapped.
 let trackedListeners = []
-let originalAddEventListener = null
+let restoreListenerHooks = []
+
+const wrapAddEventListener = (owner, getTarget) => {
+  const original = owner.addEventListener
+
+  owner.addEventListener = function (...args) {
+    trackedListeners.push([getTarget(this), args])
+    return original.apply(this, args)
+  }
+
+  restoreListenerHooks.push(() => {
+    owner.addEventListener = original
+  })
+}
 
 const trackListeners = () => {
-  originalAddEventListener = window.EventTarget.prototype.addEventListener
-  window.EventTarget.prototype.addEventListener = function (...args) {
-    trackedListeners.push([this, args])
-    return originalAddEventListener.apply(this, args)
+  wrapAddEventListener(window.EventTarget.prototype, (self) => self)
+
+  if (Object.prototype.hasOwnProperty.call(window, 'addEventListener')) {
+    wrapAddEventListener(window, () => window)
   }
 }
 
@@ -110,10 +125,11 @@ const unwatchIds = () => {
 }
 
 const teardown = () => {
-  if (originalAddEventListener) {
-    window.EventTarget.prototype.addEventListener = originalAddEventListener
-    originalAddEventListener = null
+  for (const restore of restoreListenerHooks.reverse()) {
+    restore()
   }
+
+  restoreListenerHooks = []
 
   for (const [target, args] of trackedListeners) {
     target.removeEventListener(...args)
@@ -153,10 +169,20 @@ const placeCaretAtEnd = (el) => {
 }
 
 /**
+ * Make the next <input type="file">.click() the app makes "choose" `file` (a window.File).
+ */
+export const stubFilePicker = (file) =>
+  vi.spyOn(window.HTMLInputElement.prototype, 'click').mockImplementation(function () {
+    Object.defineProperty(this, 'files', { configurable: true, value: [file] })
+    this.dispatchEvent(new window.Event('change'))
+  })
+
+/**
  * Boot the real app (src/index.js) against the markup of app/index.html, with fake chrome and fetch.
  */
 export const bootApp = async ({
   localStorage: seedLocalStorage = {},
+  rawLocalStorage = {},
   chromeLocal = {},
   topSites,
   bookmarkTree,
@@ -173,6 +199,11 @@ export const bootApp = async ({
 
   for (const [key, value] of Object.entries(seedLocalStorage)) {
     window.localStorage[key] = JSON.stringify(value)
+  }
+
+  // Strings written as-is, e.g. to seed a corrupted value.
+  for (const [key, value] of Object.entries(rawLocalStorage)) {
+    window.localStorage[key] = value
   }
 
   // A new <body> drops the listeners a previous boot attached to the old one.
@@ -230,10 +261,34 @@ export const bootApp = async ({
       await flush()
     },
 
-    async mouse(type, target, { clientX = 0, clientY = 0, buttons = 0 } = {}) {
+    async mouse(type, target, { clientX = 0, clientY = 0, buttons = 0, button = 0 } = {}) {
       const el = target ? resolveTarget(target) : window
-      el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX, clientY, buttons }))
+      const event = new window.MouseEvent(type, { bubbles: true, clientX, clientY, buttons, button })
+      // Chrome sets the legacy `which` to button + 1 (the app checks which === 3 for right click); jsdom does not.
+      Object.defineProperty(event, 'which', { value: button + 1 })
+      el.dispatchEvent(event)
       await flush()
+    },
+
+    // Wait for work jsdom runs outside the fake timers (FileReader), up to `rounds` real event-loop turns.
+    async waitFor(predicate, rounds = 50) {
+      for (let i = 0; i < rounds && !predicate(); i++) {
+        await new Promise((resolve) => setImmediate(resolve))
+        await flush()
+      }
+
+      if (!predicate()) {
+        throw new Error('waitFor: condition not met')
+      }
+    },
+
+    // On-screen position of a note from its CSS transform. Parsed, not compared as a string: jsdom shortens
+    // `translate(10px, 0px)` to `translate(10px)`.
+    notePosition(id) {
+      const match = document
+        .getElementById(`noteid_${id}`)
+        .style.transform.match(/translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)/)
+      return { x: +match[1], y: +(match[2] ?? 0) }
     },
 
     noteEl: (id) => document.getElementById(`noteid_${id}`),

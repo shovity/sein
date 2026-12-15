@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { bootApp } from './helpers/bootApp'
 import { makeNote, NOW, DAY } from './helpers/fixtures'
 
@@ -54,7 +54,7 @@ describe('sort', () => {
 
     for (const n of sorted) {
       expect(n.updatedAt).toBe(Date.now())
-      expect(app.noteEl(n.id).style.transform).toBe(`translate(${n.x}px, ${n.y}px)`)
+      expect(app.notePosition(n.id)).toEqual({ x: n.x, y: n.y })
     }
   })
 
@@ -79,6 +79,56 @@ describe('sort', () => {
 
     // The dragged point sets the area: width = clientX, height = clientY + 100.
     expectPacked(app.storedNotes(), 900, 600)
+  })
+
+  it('crowded workspace: every note is still placed on screen', async () => {
+    // 40 notes of about 300x160 need more room than the 1550x900 sort area.
+    // CURRENT BEHAVIOR: the column pass then stacks notes on top of each other (it shifts a note past one
+    // overlapping note without re-checking the others), so the random-position fallback is practically
+    // unreachable. Only "on screen" is pinned here, not "no overlap".
+    const crowded = Array.from({ length: 40 }, (_, i) => makeNote({ w: 300, h: 200 - (i % 3) * 40, x: i, y: i }))
+    const app = await boot(crowded)
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    await app.advance(1000)
+
+    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mouseup', null)
+
+    const sorted = app.storedNotes()
+    expect(sorted).toHaveLength(40)
+    for (const n of sorted) {
+      expect(n.x).toBeGreaterThanOrEqual(0)
+      expect(n.y).toBeGreaterThanOrEqual(0)
+      expect(n.x + n.w).toBeLessThanOrEqual(1550)
+      expect(n.y + n.h).toBeLessThanOrEqual(900)
+      expect(n.updatedAt).toBe(Date.now())
+    }
+  })
+
+  it('tiny mouse jitter while holding the sort button does not re-sort', async () => {
+    const { notes } = makeLayout()
+    const app = await boot(notes)
+
+    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.advance(200)
+    const afterClick = app.storedNotes()
+
+    await app.mouse('mousemove', null, { clientX: 3, clientY: 3, buttons: 1 })
+    await app.advance(200)
+    await app.mouse('mouseup', null)
+
+    expect(app.storedNotes()).toEqual(afterClick)
+  })
+
+  it('sort with no notes at all changes nothing', async () => {
+    const app = await boot([])
+    const versionBefore = app.chrome.storage.local.data.version
+
+    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mouseup', null)
+
+    expect(app.chrome.storage.local.data.version).toBe(versionBefore)
+    expect(app.storedNotes()).toEqual([])
   })
 
   it('sort on empty workspace changes nothing', async () => {

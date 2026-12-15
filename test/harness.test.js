@@ -58,6 +58,17 @@ describe('harness: isolation between boots', () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
+  it('window listeners from a previous boot are removed', async () => {
+    await bootApp()
+    const spy = vi.fn()
+    window.addEventListener('harness-probe', spy)
+
+    await bootApp()
+    window.dispatchEvent(new window.Event('harness-probe'))
+
+    expect(spy).not.toHaveBeenCalled()
+  })
+
   it('makeNote after bootApp does not reuse fixture ids', async () => {
     const a = makeNote()
     await bootApp({ chromeLocal: { notes: [a] } })

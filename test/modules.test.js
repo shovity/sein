@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, onTestFinished } from 'vitest'
-import { bootApp } from './helpers/bootApp'
+import { bootApp, stubFilePicker } from './helpers/bootApp'
 import { makeNote, NOW, DAY, BACKUP_FIXTURE } from './helpers/fixtures'
 
 const TOP_SITES = [{ url: 'https://a.test/', title: 'A' }]
@@ -36,6 +36,15 @@ describe('wallpaper', () => {
     expect(app.ls('wallpapers')).toEqual([{ url: 'img/w0.jpg', video: 0, active: true }])
     expect(document.querySelector('#wall').style.backgroundImage).toContain('img/w0.jpg')
     expect(document.querySelector('#wall_video source').getAttribute('src')).toBe('video/w0.mp4')
+  })
+})
+
+describe('wallpaper with nothing active', () => {
+  it('leaves the wall empty when no wallpaper is active', async () => {
+    await bootApp({ localStorage: { wallpapers: [] } })
+
+    expect(document.querySelector('#wall').style.backgroundImage).toBe('')
+    expect(document.querySelector('#wall_video source')).toBeNull()
   })
 })
 
@@ -143,6 +152,48 @@ describe('setting', () => {
     expect(document.querySelector(tile).classList.contains('active')).toBe(true)
   })
 
+  it('toggles an active wallpaper off', async () => {
+    const app = await bootApp()
+    await app.click('#btn_settings')
+
+    const tile = '[click-emit="setting_wallpaper_toggle:0"]'
+    await app.click(tile)
+
+    expect(app.chrome.storage.local.data.wallpapers[0].active).toBe(false)
+    expect(app.ls('wallpapers')).toEqual([])
+    expect(document.querySelector(tile).classList.contains('active')).toBe(false)
+  })
+
+  it('uploads an image into an editable wallpaper slot', async () => {
+    const app = await bootApp()
+    await app.click('#btn_settings')
+    stubFilePicker(new window.File(['png-bytes'], 'w.png', { type: 'image/png' }))
+    const edit = '[click-emit="setting_wallpaper_edit:3"]'
+    const tile = document.querySelector(edit).parentElement
+
+    await app.click(edit)
+    await app.waitFor(() => app.chrome.storage.local.data.wallpaper_videos_3 === '')
+
+    const { wallpapers } = app.chrome.storage.local.data
+    expect(wallpapers[3].url).toMatch(/^data:image\/png;base64,/)
+    expect(wallpapers[3].editbale).toBe(true)
+    expect(tile.style.backgroundImage).toContain(wallpapers[3].url)
+    // The slot is not active yet, so the active cache is unchanged.
+    expect(app.ls('wallpapers').map((w) => w.url)).toEqual(['img/w0.jpg'])
+  })
+
+  it('rejects a file that is neither image nor video', async () => {
+    const app = await bootApp()
+    await app.click('#btn_settings')
+    stubFilePicker(new window.File(['text'], 'notes.txt', { type: 'text/plain' }))
+
+    await app.click('[click-emit="setting_wallpaper_edit:3"]')
+    await app.waitFor(() => window.alert.mock.calls.length > 0)
+
+    expect(window.alert).toHaveBeenCalledWith('Only accept image or video')
+    expect(app.chrome.storage.local.data.wallpapers[3].url).toBe('img/placeholder.png')
+  })
+
   it('backup downloads chrome.storage.local and localStorage', async () => {
     const app = await bootApp({ chromeLocal: { notes: [makeNote()], version: NOW - DAY } })
     let blob = null
@@ -172,18 +223,12 @@ describe('setting', () => {
   it('restore writes localStorage and chrome.storage.local', async () => {
     const app = await bootApp()
     const file = new window.File([JSON.stringify(BACKUP_FIXTURE)], 'backup.json', { type: 'application/json' })
-    vi.spyOn(window.HTMLInputElement.prototype, 'click').mockImplementation(function () {
-      Object.defineProperty(this, 'files', { value: [file] })
-      this.dispatchEvent(new window.Event('change'))
-    })
+    stubFilePicker(file)
     // jsdom cannot reload the page; restore ends with window.location.reload().
     vi.spyOn(console, 'error').mockImplementation(() => {})
 
     await app.click('[click-emit="setting_restore"]')
-    for (let i = 0; i < 50 && !window.alert.mock.calls.length; i++) {
-      await new Promise((resolve) => setImmediate(resolve))
-      await app.flush()
-    }
+    await app.waitFor(() => window.alert.mock.calls.length > 0)
 
     expect(window.alert).toHaveBeenCalledWith('Restore completed')
     for (const [key, value] of Object.entries(BACKUP_FIXTURE.storage)) {
@@ -236,5 +281,70 @@ describe('modal', () => {
 
     await app.click('#modal')
     expect(document.querySelector('#modal').classList.contains('modal-show')).toBe(false)
+  })
+})
+
+describe('config and logging', () => {
+  it('a corrupted config is reported and replaced by the defaults', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const app = await bootApp({ rawLocalStorage: { config: '{not json' } })
+
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('ERROR'),
+      expect.any(String),
+      'storage: Parse json fail, key: ',
+      'config',
+    )
+    // CURRENT BEHAVIOR: the broken config (and any sync_url in it) is silently overwritten with the defaults.
+    expect(app.ls('config')).toEqual({ log_level: 'error', number_of_workspace: 2 })
+  })
+
+  it('log_level debug logs note saves', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const app = await bootApp({ localStorage: { config: { log_level: 'debug', number_of_workspace: 2 } } })
+    debug.mockClear()
+
+    await app.click('#btn_add_note')
+
+    expect(debug).toHaveBeenCalledWith(
+      expect.stringContaining('DEBUG'),
+      expect.any(String),
+      'noter: Noter save:',
+      expect.any(Array),
+    )
+  })
+
+  it('log_level error keeps debug and info quiet after boot', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const app = await bootApp()
+    debug.mockClear()
+    info.mockClear()
+
+    await app.click('#btn_add_note')
+    await app.click('#btn_switch_workspace')
+
+    expect(debug).not.toHaveBeenCalled()
+    expect(info).not.toHaveBeenCalled()
+  })
+})
+
+describe('window resize', () => {
+  it('uses the new viewport size to clamp a dragged note', async () => {
+    const note = makeNote({ x: 100, y: 100 })
+    const app = await bootApp({
+      chromeLocal: { notes: [note], version: NOW - DAY },
+      localStorage: { last_clear_trash: NOW },
+    })
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 1000 })
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 600 })
+    window.dispatchEvent(new window.Event('resize'))
+
+    await app.mouse('mousedown', `#noteid_${note.id} .note-controls`, { clientX: 110, clientY: 110 })
+    await app.mouse('mouseup', null, { clientX: 5000, clientY: 5000 })
+
+    expect(app.storedNotes()[0]).toMatchObject({ x: 1000, y: 600 })
   })
 })
