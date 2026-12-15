@@ -3,99 +3,15 @@ import event from './core/event'
 import noter from './noter'
 import wallpaper from './wallpaper'
 
+const SLOTS = 12
+const PER_ROW = 6
+
 const setting = {
   isOpen: false,
-  blob_buffer_url: null,
 }
 
-setting.render = () => {
-  // Render wallpaper
-  const walW = Math.floor(window.settings_wallpapers.clientWidth / 6 - 11)
-  const walH = Math.floor((walW * holder.w_h) / holder.w_w)
-
-  window.settings_wallpapers.innerHTML = Array(12)
-    .fill(1)
-    .map(() => {
-      return `
-            <div class="settings-wall-pre"
-                style="width: ${walW}px; height: ${walH}px; background-image: url(/img/placeholder.png)"
-            ></div>
-            `
-    })
-    .join('')
-
-  chrome.storage.local.get('wallpapers', ({ wallpapers }) => {
-    window.settings_wallpapers.innerHTML = wallpapers
-      .map((wall, index) => {
-        let className = 'settings-wall-pre'
-
-        if (wall.active) {
-          className += ' active'
-        }
-
-        let inner = ''
-
-        if (wall.editbale) {
-          inner += `<span click-emit="setting_wallpaper_edit:${index}">EDIT</span>`
-        }
-
-        return `
-                <div class="${className}"
-                    style="width: ${walW}px; height: ${walH}px; background-image: url(${wall.url})"
-                    click-emit="setting_wallpaper_toggle:${index}"
-                >${inner}</div>
-                `
-      })
-      .join('')
-  })
-
-  // Render config
-  window.setting_config_input.value = JSON.stringify(storage.config, null, 2)
-}
-
-setting.toggle = (state) => {
-  if (state === undefined) {
-    state = !setting.isOpen
-  }
-
-  setting.isOpen = state
-
-  if (state) {
-    window.setting_box.removeClass('hidden')
-    setting.render()
-  } else {
-    window.setting_box.addClass('hidden')
-  }
-}
-
-event.on('setting_close', () => {
-  setting.toggle(false)
-})
-
-event.on('setting_open', () => {
-  setting.toggle(true)
-})
-
-event.on('setting_backup', async () => {
-  const now = new Date()
-  const local = await chrome.storage.local.get()
-  const data = {}
-
-  data.local = local
-  data.storage = window.localStorage
-
-  const blob = new Blob([JSON.stringify(data)], { type: 'text/plain' })
-  const url = URL.createObjectURL(blob)
-  const anc = document.createElement('a')
-
-  anc.href = url
-  anc.download = 'sein-backup-' + now.toLocaleDateString().replace(/\//g, '-') + '.json'
-
-  anc.click()
-  URL.revokeObjectURL(url)
-})
-
-event.on('setting_restore', () => {
+// Ask for a file, read it with reader[readAs] (readAsText, readAsDataURL), then call onLoad(file, result).
+const pickFile = (readAs, onLoad) => {
   const input = document.createElement('input')
   input.type = 'file'
 
@@ -105,40 +21,145 @@ event.on('setting_restore', () => {
       const file = input.files[0]
       const reader = new FileReader()
 
-      reader.addEventListener('load', async () => {
-        const { local, storage, notes } = JSON.parse(reader.result)
-
-        if (storage) {
-          for (const key of Object.keys(storage)) {
-            window.localStorage[key] = storage[key]
-          }
-        }
-
-        if (local) {
-          await chrome.storage.local.set(local)
-        }
-
-        if (notes) {
-          noter.notes = notes
-          noter.save()
-        }
-
-        window.alert('Restore completed')
-        window.location.reload()
-      })
-
-      reader.readAsText(file)
+      reader.addEventListener('load', () => onLoad(file, reader.result))
+      reader[readAs](file)
     },
     { once: true },
   )
 
   input.click()
+}
+
+const wallpaperPreview = (style, className = 'settings-wall-pre', attributes = '', inner = '') => `
+    <div class="${className}" style="${style}" ${attributes}>${inner}</div>`
+
+setting.render = () => {
+  const walW = Math.floor(window.settings_wallpapers.clientWidth / PER_ROW - 11)
+  const walH = Math.floor((walW * holder.w_h) / holder.w_w)
+  const size = `width: ${walW}px; height: ${walH}px;`
+
+  // Placeholders until the wallpapers are read.
+  window.settings_wallpapers.innerHTML = wallpaperPreview(`${size} background-image: url(/img/placeholder.png)`).repeat(
+    SLOTS,
+  )
+
+  chrome.storage.local.get('wallpapers', ({ wallpapers }) => {
+    window.settings_wallpapers.innerHTML = wallpapers
+      .map((wall, index) =>
+        wallpaperPreview(
+          `${size} background-image: url(${wall.url})`,
+          wall.active ? 'settings-wall-pre active' : 'settings-wall-pre',
+          `click-emit="setting_wallpaper_toggle:${index}"`,
+          wall.editbale ? `<span click-emit="setting_wallpaper_edit:${index}">EDIT</span>` : '',
+        ),
+      )
+      .join('')
+  })
+
+  window.setting_config_input.value = JSON.stringify(storage.config, null, 2)
+}
+
+setting.toggle = (state = !setting.isOpen) => {
+  setting.isOpen = state
+  window.setting_box.classList.toggle('hidden', !state)
+
+  if (state) {
+    setting.render()
+  }
+}
+
+// Save a new picture (and video, or '' for none) into wallpaper slot `index`, and show it on its preview.
+const saveWallpaper = async (index, patch, video, preview) => {
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+
+  Object.assign(wallpapers[index], patch)
+  wallpaper.cache(wallpapers)
+
+  chrome.storage.local.set({
+    wallpapers,
+    [`wallpaper_videos_${index}`]: video,
+  })
+
+  preview.style.backgroundImage = `url(${patch.url})`
+}
+
+// Draw the first frame of a video (data URL) as a JPEG data URL.
+const videoPoster = (src, type) =>
+  new Promise((resolve) => {
+    const video = document.createElement('video')
+    const source = document.createElement('source')
+    const canvas = document.createElement('canvas')
+
+    video.className = 'invisible'
+    canvas.className = 'invisible'
+
+    source.setAttribute('src', src)
+    source.setAttribute('type', type)
+    video.appendChild(source)
+    window.setting_box.appendChild(video)
+
+    video.addEventListener('canplaythrough', () => {
+      setTimeout(() => {
+        canvas.width = video.videoWidth
+        canvas.height = video.videoHeight
+        window.setting_box.appendChild(canvas)
+
+        canvas.getContext('2d').drawImage(video, 0, 0, video.videoWidth, video.videoHeight)
+        const poster = canvas.toDataURL('image/jpeg')
+
+        video.remove()
+        canvas.remove()
+        resolve(poster)
+      }, 200)
+    })
+  })
+
+event.on('setting_close', () => setting.toggle(false))
+event.on('setting_open', () => setting.toggle(true))
+
+event.on('setting_backup', async () => {
+  const data = {
+    local: await chrome.storage.local.get(),
+    storage: window.localStorage,
+  }
+
+  const blob = new Blob([JSON.stringify(data)], { type: 'text/plain' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+
+  anchor.href = url
+  anchor.download = `sein-backup-${new Date().toLocaleDateString().replace(/\//g, '-')}.json`
+
+  anchor.click()
+  URL.revokeObjectURL(url)
+})
+
+event.on('setting_restore', () => {
+  pickFile('readAsText', async (_, text) => {
+    // `notes` is the format of older backups.
+    const { local, storage, notes } = JSON.parse(text)
+
+    if (storage) {
+      Object.assign(window.localStorage, storage)
+    }
+
+    if (local) {
+      await chrome.storage.local.set(local)
+    }
+
+    if (notes) {
+      noter.notes = notes
+      noter.save()
+    }
+
+    window.alert('Restore completed')
+    window.location.reload()
+  })
 })
 
 event.on('setting_config_save', () => {
   try {
-    const config = JSON.parse(window.setting_config_input.value)
-    storage.config = config
+    storage.config = JSON.parse(window.setting_config_input.value)
   } catch (error) {
     console.error(error)
     return window.alert('Parse and save config error')
@@ -148,112 +169,35 @@ event.on('setting_config_save', () => {
 })
 
 event.on('setting_wallpaper_toggle', (index, { target }) => {
-  index = +index
-
   chrome.storage.local.get('wallpapers', ({ wallpapers }) => {
-    const isActive = target.className.indexOf('active') !== -1
+    const active = !target.classList.contains('active')
 
-    wallpapers[index].active = !isActive
+    wallpapers[+index].active = active
     wallpaper.cache(wallpapers)
 
-    chrome.storage.local.set({
-      wallpapers,
-    })
+    chrome.storage.local.set({ wallpapers })
 
-    if (isActive) {
-      target.removeClass('active')
-    } else {
-      target.addClass('active')
-    }
+    target.classList.toggle('active', active)
   })
 })
 
 event.on('setting_wallpaper_edit', (index, { target }) => {
   index = +index
 
-  const input = document.createElement('input')
-  input.type = 'file'
+  const preview = target.parentElement
 
-  input.addEventListener(
-    'change',
-    () => {
-      const file = input.files[0]
-      const reader = new FileReader()
+  pickFile('readAsDataURL', async (file, dataUrl) => {
+    if (file.type.startsWith('video/')) {
+      const poster = await videoPoster(dataUrl, file.type)
+      return saveWallpaper(index, { url: poster, video: index }, dataUrl, preview)
+    }
 
-      reader.addEventListener('load', async () => {
-        if (file.type.startsWith('video/')) {
-          const video = document.createElement('video')
-          const source = document.createElement('source')
-          const canvas = document.createElement('canvas')
-          const context = canvas.getContext('2d')
+    if (file.type.startsWith('image/')) {
+      return saveWallpaper(index, { url: dataUrl }, '', preview)
+    }
 
-          video.className = 'invisible'
-          canvas.className = 'invisible'
-
-          source.setAttribute('src', reader.result)
-          source.setAttribute('type', file.type)
-          video.appendChild(source)
-          window.setting_box.appendChild(video)
-
-          video.addEventListener('canplaythrough', () => {
-            setTimeout(async () => {
-              canvas.width = video.videoWidth
-              canvas.height = video.videoHeight
-              window.setting_box.appendChild(canvas)
-
-              context.drawImage(video, 0, 0, video.videoWidth, video.videoHeight)
-
-              const { wallpapers } = await chrome.storage.local.get('wallpapers')
-              const result = canvas.toDataURL('image/jpeg')
-
-              window.setting_box.removeChild(video)
-              window.setting_box.removeChild(canvas)
-
-              wallpapers[index].url = result
-              wallpapers[index].video = index
-
-              wallpaper.cache(wallpapers)
-
-              chrome.storage.local.set({
-                wallpapers,
-                [`wallpaper_videos_${index}`]: reader.result,
-              })
-
-              const item = target.parentElement
-              item.style.backgroundImage = `url(${result})`
-            }, 200)
-          })
-
-          return
-        }
-
-        if (file.type.startsWith('image/')) {
-          const { wallpapers } = await chrome.storage.local.get('wallpapers')
-
-          wallpapers[index].url = reader.result
-
-          wallpaper.cache(wallpapers)
-
-          chrome.storage.local.set({
-            wallpapers,
-            [`wallpaper_videos_${index}`]: '',
-          })
-
-          const item = target.parentElement
-          item.style.backgroundImage = `url(${reader.result})`
-
-          return
-        }
-
-        alert('Only accept image or video')
-      })
-
-      reader.readAsDataURL(file)
-    },
-    { once: true },
-  )
-
-  input.click()
+    alert('Only accept image or video')
+  })
 })
 
 export default setting

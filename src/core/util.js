@@ -1,69 +1,63 @@
 const util = {}
 
-util.throttle = (wait = 200, trailling = true) => {
-  const instance = {
-    lock: false,
-    handle: null,
-  }
+// Run now, then at most once per `wait`; the last call made during the wait runs when it ends.
+util.throttle = (wait = 200) => {
+  let locked = false
+  let pending = null
 
-  instance.execute = (handle, ...args) => {
-    instance.handle = handle
-
-    if (instance.lock) {
+  const execute = (handle) => {
+    if (locked) {
+      pending = handle
       return
     }
 
-    instance.lock = true
-    instance.handle(...args)
-    instance.handle = null
+    locked = true
+    handle()
 
     setTimeout(() => {
-      instance.lock = false
+      locked = false
 
-      if (trailling && instance.handle) {
-        instance.execute(instance.handle, ...args)
+      if (pending) {
+        const next = pending
+        pending = null
+        execute(next)
       }
     }, wait)
   }
 
-  return instance
+  return { execute }
 }
 
+// Run only the last call, `wait` ms after calls stop.
 util.debounce = (wait = 200) => {
-  const instance = {
-    timeout: null,
-  }
+  let timeout = null
 
-  instance.execute = (handle, ...args) => {
-    clearTimeout(instance.timeout)
-    instance.timeout = setTimeout(handle, wait, ...args)
+  return {
+    execute(handle) {
+      clearTimeout(timeout)
+      timeout = setTimeout(handle, wait)
+    },
   }
-
-  return instance
 }
 
+// Run the last call of each animation frame.
 util.raf = () => {
-  const instance = {
-    lock: false,
-    handle: null,
+  let pending = null
+
+  return {
+    execute(handle) {
+      const scheduled = pending !== null
+      pending = handle
+
+      if (!scheduled) {
+        window.requestAnimationFrame(() => {
+          const next = pending
+          pending = null
+          next()
+        })
+      }
+    },
   }
-
-  instance.execute = (handle, ...args) => {
-    instance.handle = handle
-
-    if (instance.lock) {
-      return
-    }
-
-    instance.lock = true
-
-    window.requestAnimationFrame(() => {
-      instance.lock = false
-      instance.handle(...args)
-    })
-  }
-
-  return instance
 }
 
 export default util

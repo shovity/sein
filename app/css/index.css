@@ -88,7 +88,6 @@ body {
   background: rgba(0, 0, 0, 0.6);
   width: 200px;
   padding: 30px 0;
-  /* padding-bottom: 500px; */
   min-height: 100vh;
 }
 
@@ -156,15 +155,6 @@ body {
   background: rgba(233, 30, 99, 0.5);
 }
 
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 /*Menu float*/
 
 #menu_float {
@@ -198,7 +188,6 @@ body {
   line-height: 52px;
   font-size: 24px;
   text-align: center;
-  transition: opacity 0.3s ease-in-out;
   cursor: pointer;
   box-shadow: 0 5px 10px 0 rgba(0, 0, 0, 0.36), 0 5px 20px 0 rgba(0, 0, 0, 0.28);
   opacity: 0;
@@ -280,8 +269,7 @@ body {
   box-shadow: 0 4px 8px 0 rgba(0, 0, 0, 0.26), 0 4px 18px 0 rgba(0, 0, 0, 0.18);
 }
 
-.note:hover,
-.note-ontop {
+.note:hover {
   z-index: 10;
 }
 
@@ -337,7 +325,6 @@ body {
   height: 16px;
   border-radius: 7px;
   text-align: center;
-  line-height: 14px;
   color: #fff;
   font-size: 18px;
   line-height: 16px;
@@ -487,41 +474,6 @@ body {
   animation: wave 1s linear 1s;
 }
 
-/* context menu */
-
-#context_menu > div {
-  background: rgba(255, 255, 255, 0.7);
-  min-width: 200px;
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: 13;
-  border-radius: 2px;
-  box-shadow: 0 4px 8px 0 rgba(0, 0, 0, 0.26), 0 4px 18px 0 rgba(0, 0, 0, 0.18);
-  color: #222;
-  animation: fade-in 0.2s ease-in-out 0s;
-  overflow: hidden;
-  transform-origin: right;
-}
-
-#context_menu .cm-i {
-  padding: 10px 20px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.07);
-  border-left: 1px solid transparent;
-  cursor: pointer;
-  text-decoration: none;
-  display: block;
-  color: #000;
-}
-
-#context_menu .cm-i:last-child {
-  border-bottom: none;
-}
-
-#context_menu .cm-i:hover {
-  border-left: 1px solid #e91d63;
-}
-
 /* setting_box */
 #setting_box {
   width: 100vw;
@@ -588,7 +540,6 @@ body {
 
 .setting-heading {
   display: flex;
-  position: -webkit-sticky;
   position: sticky;
   top: 30px;
   background: #282c34;
@@ -681,15 +632,6 @@ body {
 
 .hidden {
   display: none !important;
-}
-
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 @keyframes wave {

@@ -30,8 +30,8 @@ Prettier style: no semicolons, single quotes, trailing commas, 2-space indent, 1
 - **`app/`** is the extension as loaded by Chrome: `manifest.json`, `index.html` (all markup), `css/index.css`, and the default images and videos.
 - **`src/index.js`** is the entry point. It sets the global `window.holder` (viewport size plus `code_tables` text-expansion snippets), boots `wallpaper`, `noter` and `bookmark`, mounts the click emitter, and merges defaults into `storage.config`. `setting.js` and `waver.js` run on import.
 - **DOM access by element id**: modules reach elements as `window.<id>` (for example `window.btn_switch_workspace`, `window.modal_content`, `window.wall`), so ids in `index.html` are effectively the API. Renaming an id means updating the JS.
-- **`src/prototype.js`** extends built-in prototypes (`HTMLElement.prototype.addClass/removeClass`, `NodeList/HTMLCollection.prototype.toArray`, `Array.prototype.sum`). Code throughout depends on these.
-- ESLint globals (`.eslintrc.js`) declare `holder` and `chrome` as browser globals.
+- No built-in prototypes are extended: use `classList` and the standard DOM APIs.
+- ESLint (`.eslintrc.js`) uses the browser env and declares `holder` and `chrome` as globals.
 
 ### Event flow
 

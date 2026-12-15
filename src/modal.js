@@ -1,12 +1,12 @@
 const modal = {}
 
 modal.hide = () => {
-  window.modal.removeClass('modal-show')
+  window.modal.classList.remove('modal-show')
 }
 
 modal.show = (content) => {
   window.modal_content.innerHTML = content
-  window.modal.addClass('modal-show')
+  window.modal.classList.add('modal-show')
 }
 
 window.modal.addEventListener('click', ({ target }) => {

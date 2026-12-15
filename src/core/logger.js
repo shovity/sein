@@ -1,39 +1,27 @@
-const LEVEL = ['debug', 'info', 'warning', 'error']
+const LEVELS = ['debug', 'info', 'warning', 'error']
+
+const noop = () => undefined
 
 const logger = {
   log_level: 'debug',
-
-  get debug() {
-    if (LEVEL.indexOf(this.log_level.toLowerCase()) <= LEVEL.indexOf('debug')) {
-      return console.debug.bind(window.console, '%cDEBUG  :', 'color: #6c757d')
-    }
-
-    return () => undefined
-  },
-
-  get info() {
-    if (LEVEL.indexOf(this.log_level.toLowerCase()) <= LEVEL.indexOf('info')) {
-      return console.info.bind(window.console, '%cINFO   :', 'color: #17a2b8')
-    }
-
-    return () => undefined
-  },
-
-  get warning() {
-    if (LEVEL.indexOf(this.log_level.toLowerCase()) <= LEVEL.indexOf('warning')) {
-      return console.warn.bind(window.console, '%cWARNING:', 'color: #ffc107')
-    }
-
-    return () => undefined
-  },
-
-  get error() {
-    if (LEVEL.indexOf(this.log_level.toLowerCase()) <= LEVEL.indexOf('error')) {
-      return console.error.bind(window.error, '%cERROR  :', 'color: #dc3545')
-    }
-
-    return () => undefined
-  },
 }
+
+// Getters, so that a change of log_level (and a spy on console) applies to the next call.
+const define = (level, method, color) => {
+  Object.defineProperty(logger, level, {
+    get() {
+      if (LEVELS.indexOf(this.log_level.toLowerCase()) > LEVELS.indexOf(level)) {
+        return noop
+      }
+
+      return console[method].bind(console, `%c${level.toUpperCase().padEnd(7)}:`, `color: ${color}`)
+    },
+  })
+}
+
+define('debug', 'debug', '#6c757d')
+define('info', 'info', '#17a2b8')
+define('warning', 'warn', '#ffc107')
+define('error', 'error', '#dc3545')
 
 export default logger

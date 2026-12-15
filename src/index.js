@@ -1,4 +1,3 @@
-import './prototype'
 import wallpaper from './wallpaper'
 import emitter from './core/emitter'
 import storage from './core/storage'
@@ -8,10 +7,15 @@ import bookmark from './bookmark'
 import './waver'
 import './setting'
 
-window.holder = {
-  w_w: window.document.documentElement.clientWidth,
-  w_h: window.document.documentElement.clientHeight,
+const viewport = () => ({
+  w_w: document.documentElement.clientWidth,
+  w_h: document.documentElement.clientHeight,
+})
 
+window.holder = {
+  ...viewport(),
+
+  // Text expansion in notes: typing `code` (a regex) is replaced by `value`, `$` by each captured group.
   code_tables: [
     { code: 'date==', value: new Date().toLocaleDateString() },
     { code: 'time==', value: new Date().toLocaleTimeString() },
@@ -20,32 +24,20 @@ window.holder = {
   ],
 }
 
-window.addEventListener('resize', () => {
-  holder.w_w = window.document.documentElement.clientWidth
-  holder.w_h = window.document.documentElement.clientHeight
-})
+window.addEventListener('resize', () => Object.assign(holder, viewport()))
 
 wallpaper.boot()
 noter.boot()
 bookmark.boot()
 emitter.click()
 
-storage.config = Object.assign(
-  {
-    log_level: 'error',
-    number_of_workspace: 2,
-  },
-  storage.config,
-)
+storage.config = { log_level: 'error', number_of_workspace: 2, ...storage.config }
 
-if (storage.workspace) {
-  if (storage.workspace === -1) {
-    storage.workspace++
-  }
-
-  window.btn_switch_workspace.innerHTML = storage.workspace
-} else {
-  window.btn_switch_workspace.innerHTML = '0'
+// A tab never opens on the trash.
+if (storage.workspace === -1) {
+  storage.workspace = 0
 }
+
+window.btn_switch_workspace.innerHTML = storage.workspace || 0
 
 logger.log_level = storage.config.log_level

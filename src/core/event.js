@@ -9,7 +9,8 @@ event.emit = (name, ...payload) => {
 }
 
 event.on = (name, handle) => {
-  event.pool[name]?.push(handle) || (event.pool[name] = [handle])
+  event.pool[name] ??= []
+  event.pool[name].push(handle)
 }
 
 event.next = (name, ...payload) => {

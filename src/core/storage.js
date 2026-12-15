@@ -1,26 +1,22 @@
 import logger from './logger'
 
-const storage = {}
-const handler = {}
+// JSON view over localStorage: `storage.key` reads and parses, `storage.key = value` serializes and writes.
+export default new Proxy(
+  {},
+  {
+    get(_, key) {
+      const raw = window.localStorage[key]
 
-handler.get = (target, key) => {
-  if (key === 'origin') {
-    return target
-  }
+      try {
+        return raw && JSON.parse(raw)
+      } catch {
+        return logger.error('storage: Parse json fail, key: ', key)
+      }
+    },
 
-  const raw = window.localStorage[key]
-
-  try {
-    return raw && JSON.parse(raw)
-  } catch (error) {
-    return logger.error('storage: Parse json fail, key: ', key)
-  }
-}
-
-handler.set = (target, key, value) => {
-  window.localStorage[key] = JSON.stringify(value)
-  target[key] = value
-  return true
-}
-
-export default new Proxy(storage, handler)
+    set(_, key, value) {
+      window.localStorage[key] = JSON.stringify(value)
+      return true
+    },
+  },
+)

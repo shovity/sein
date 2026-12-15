@@ -4,6 +4,17 @@ import event from './core/event'
 import util from './core/util'
 import modal from './modal'
 
+const TRASH = -1
+const DAY = 864e5
+const TRASH_TTL = 30 * DAY
+const CLEAR_TRASH_COOLDOWN = 8e7
+
+// Gap kept between notes by sort, also the step of its position search: must be > 0.
+const SPACING = 10
+
+// Size of the bottom-right corner of an editor that starts a resize.
+const RESIZE_HANDLE = 15
+
 const noter = {
   pull_cooldown: 10000,
 
@@ -18,35 +29,17 @@ const noter = {
   notes: [],
 }
 
-const config = {
-  spacing: 10,
-}
+const currentWorkspace = () => +storage.workspace || 0
 
-const helper = {
-  // Check if two notes overlap
-  doNotesOverlap: (note1, note2) => {
-    return (
-      note1.x < note2.x + note2.w + config.spacing &&
-      note1.x + note1.w + config.spacing > note2.x &&
-      note1.y < note2.y + note2.h + config.spacing &&
-      note1.y + note1.h + config.spacing > note2.y
-    )
-  },
+// Ids are strings in notes and in the DOM; `==` also matches one given as a number.
+const findIndex = (id) => noter.notes.findIndex((note) => note.id == id)
+const findNote = (id) => noter.notes.find((note) => note.id == id)
+const noteElement = (id) => document.getElementById(`noteid_${id}`)
 
-  // Shift overlapping notes to the right
-  shiftOverlappingNotes: (newNote, placedNotes) => {
-    let maxShift = 0
-
-    for (const placedNote of placedNotes) {
-      if (helper.doNotesOverlap(newNote, placedNote)) {
-        // Calculate how much we need to shift the new note to the right
-        const requiredShift = placedNote.x + placedNote.w + config.spacing - newNote.x
-        maxShift = Math.max(maxShift, requiredShift)
-      }
-    }
-
-    return maxShift
-  },
+// storage.config.sync_url is `<url>#<secret>`.
+const syncTarget = () => {
+  const [url, secret] = storage.config.sync_url.split('#')
+  return { url, secret }
 }
 
 noter.fetch = async () => {
@@ -60,10 +53,7 @@ noter.fetch = async () => {
 noter.save = () => {
   const version = Date.now()
 
-  chrome.storage.local.set({
-    notes: noter.notes,
-    version,
-  })
+  chrome.storage.local.set({ notes: noter.notes, version })
 
   noter.version = version
   noter.call.push.execute(noter.push)
@@ -71,26 +61,22 @@ noter.save = () => {
   logger.debug('noter: Noter save:', noter.notes)
 }
 
-noter.createObject = (note) => {
-  const defaultData = {
-    msg: '',
-    x: Math.floor(Math.random() * (holder.w_w - 500)),
-    y: Math.floor(Math.random() * (holder.w_h - 250)),
-    w: 300,
-    h: 100,
-    workspace: storage.workspace || 0,
-    status: 'default',
-  }
-
-  return Object.assign(defaultData, note)
-}
+noter.createObject = (note) => ({
+  msg: '',
+  x: Math.floor(Math.random() * (holder.w_w - 500)),
+  y: Math.floor(Math.random() * (holder.w_h - 250)),
+  w: 300,
+  h: 100,
+  workspace: storage.workspace || 0,
+  status: 'default',
+  ...note,
+})
 
 noter.createElement = (note) => {
   const dom = document.createElement('div')
 
-  dom.setAttribute('id', `noteid_${note.id}`)
-  dom.setAttribute('class', 'note')
-  dom.setAttribute('style', `transform: translate(${note.x}px, ${note.y}px)`)
+  dom.id = `noteid_${note.id}`
+  dom.style.transform = `translate(${note.x}px, ${note.y}px)`
   dom.setAttribute('note-status', note.status || 'default')
 
   dom.innerHTML = `
@@ -114,149 +100,127 @@ noter.createElement = (note) => {
   return dom
 }
 
+// Add a new note: give it an id, keep it and show it.
 noter.add = (note) => {
-  // New note don't have a id, push it to noter.notes
-  if (note.id === undefined) {
-    note.id = Date.now().toString()
-    note.updatedAt = Date.now()
-    noter.notes.push(note)
-  }
+  note.id = Date.now().toString()
+  note.updatedAt = Date.now()
+  noter.notes.push(note)
 
-  // Render html
   window.note_box.appendChild(noter.createElement(note))
 }
 
-noter.render = (clear = true, workspace = +storage.workspace || 0) => {
-  // Clear before render
-  if (clear) {
-    window.note_box.innerHTML = ''
-  }
+// Show the notes of the current workspace, built off-document and swapped in at once.
+noter.render = () => {
+  const workspace = currentWorkspace()
+  const fragment = document.createDocumentFragment()
 
-  // Loop adding
   for (const note of noter.notes) {
-    if (workspace === note.workspace) {
-      noter.add(note)
+    if (note.workspace === workspace) {
+      fragment.appendChild(noter.createElement(note))
     }
   }
+
+  window.note_box.replaceChildren(fragment)
 
   logger.debug('noter: Render note', noter.notes)
 }
 
+// Replace the text expansion codes (holder.code_tables) in an editor, keeping the caret in place.
 noter.handleEqcode = (editor) => {
-  // Insert marker
   const sel = window.getSelection()
-  const range = sel.getRangeAt(0)
-  const markerEl = document.createElement('span')
-  markerEl.id = 'caret-marker'
-  markerEl.appendChild(document.createTextNode('\u200B'))
-  range.insertNode(markerEl)
+  const marker = document.createElement('span')
+  marker.id = 'caret-marker'
+  marker.appendChild(document.createTextNode('​'))
+  sel.getRangeAt(0).insertNode(marker)
 
   const string = editor.innerHTML
 
-  holder.code_tables.forEach((code) => {
-    const cregex = new RegExp(code.code)
-    const result = string.match(cregex)
+  // Each match is applied to the original text, so when several codes match, the last one wins.
+  for (const { code, value } of holder.code_tables) {
+    const regex = new RegExp(code)
+    const result = string.match(regex)
 
     if (result) {
-      // Data embedded in command code ex. 'name_(.+?)=='
-      const replaces = result.slice(1)
-      let codeValue = code.value
-
-      for (const replace of replaces) {
-        codeValue = codeValue.replace('$', replace)
-      }
-
-      editor.innerHTML = string.replace(cregex, codeValue)
+      const codeValue = result.slice(1).reduce((text, group) => text.replace('$', group), value)
+      editor.innerHTML = string.replace(regex, codeValue)
     }
-  })
+  }
 
-  // Restore carte and remove marker
   const newMarker = document.getElementById('caret-marker')
 
   if (newMarker) {
-    const newRange = document.createRange()
-    newRange.setStartAfter(newMarker)
-    newRange.collapse(true)
-    newMarker.parentNode.removeChild(newMarker)
+    const range = document.createRange()
+    range.setStartAfter(newMarker)
+    range.collapse(true)
+    newMarker.remove()
     sel.removeAllRanges()
-    sel.addRange(newRange)
+    sel.addRange(range)
   }
 }
 
+// A #mono hashtag near the start of a note switches it to a monospace font.
 noter.handleHashtag = (dom) => {
-  const editor = dom.querySelector('.note-editor')
-  const head = editor.innerHTML.slice(0, 256)
-
+  const head = dom.querySelector('.note-editor').innerHTML.slice(0, 256)
   const hashtags = head.match(/#[a-z0-9_]{1,12}/gi) || []
-  const classes = ['note']
 
-  if (hashtags.includes('#mono')) {
-    classes.push('note-ffm')
-  }
-
-  dom.className = classes.join(' ')
+  dom.className = hashtags.includes('#mono') ? 'note note-ffm' : 'note'
 }
 
+// Delete an empty note (or one in the trash); move any other note to the trash.
 noter.remove = (id) => {
-  const index = noter.notes.findIndex((note) => note.id == id)
+  const index = findIndex(id)
+  const note = noter.notes[index]
 
-  if (storage.workspace === -1 || !noter.notes[index].msg.replace(/(<br>)| /g, '')) {
+  if (storage.workspace === TRASH || !note.msg.replace(/(<br>)| /g, '')) {
     noter.notes.splice(index, 1)
   } else {
-    noter.notes[index].workspace = -1
-    noter.notes[index].removeAt = Date.now()
-    noter.notes[index].updatedAt = Date.now()
+    note.workspace = TRASH
+    note.removeAt = Date.now()
+    note.updatedAt = Date.now()
   }
 
-  // Remove dom
-  const dom = window[`noteid_${id}`]
-  dom.parentElement.removeChild(dom)
+  noteElement(id).remove()
 
   noter.save()
 }
 
 noter.mark = (id, status) => {
-  const note = noter.notes.find((n) => n.id == id)
+  const note = findNote(id)
 
-  if (note.status === status) {
-    note.status = 'default'
-  } else {
-    note.status = status
-  }
+  note.status = note.status === status ? 'default' : status
 
-  window[`noteid_${id}`].setAttribute('note-status', note.status)
+  noteElement(id).setAttribute('note-status', note.status)
   noter.save()
 }
 
 noter.handleOnChange = ({ target, key }) => {
   const id = target.getAttribute('note-editor-id')
 
-  if (id) {
-    const index = noter.notes.findIndex((note) => note.id == id)
-
-    // Check changed
-    if (noter.notes[index].msg === target.innerHTML) {
-      return
-    }
-
-    // Handle note hashtag
-    noter.handleHashtag(target.parentElement)
-
-    // Handle note code
-    if (key === '=') {
-      if (noter.eqCodeReady) {
-        noter.handleEqcode(target)
-        noter.eqCodeReady = false
-      } else {
-        noter.eqCodeReady = true
-      }
-    }
-
-    noter.notes[index].msg = target.innerHTML
-    noter.notes[index].updatedAt = Date.now()
-
-    noter.save()
+  if (!id) {
+    return
   }
+
+  const note = findNote(id)
+
+  if (note.msg === target.innerHTML) {
+    return
+  }
+
+  noter.handleHashtag(target.parentElement)
+
+  // A code is expanded on every second `=` typed.
+  if (key === '=') {
+    if (noter.eqCodeReady) {
+      noter.handleEqcode(target)
+    }
+
+    noter.eqCodeReady = !noter.eqCodeReady
+  }
+
+  note.msg = target.innerHTML
+  note.updatedAt = Date.now()
+
+  noter.save()
 }
 
 noter.pull = async () => {
@@ -264,49 +228,45 @@ noter.pull = async () => {
     return
   }
 
-  if (storage.pull_date > Date.now() - noter.pull_cooldown) {
+  const pullDate = storage.pull_date
+
+  if (pullDate > Date.now() - noter.pull_cooldown) {
     return
   }
 
-  const [url, secret] = storage.config.sync_url.split('#')
-
+  const { url, secret } = syncTarget()
   const now = Date.now()
 
-  const excludes = noter.notes.filter((note) => {
-    return note.updatedAt >= +storage.pull_date
-  })
-
-  const exclude = excludes
-    .map((note) => {
-      return `${note.id}:${note.updatedAt}`
-    })
+  // Notes changed here since the last pull: the server leaves out its copy if it is the same version.
+  const exclude = noter.notes
+    .filter((note) => note.updatedAt >= +pullDate)
+    .map((note) => `${note.id}:${note.updatedAt}`)
     .join(',')
 
-  const response = await fetch(`${url}?date=${storage.pull_date || 0}&exclude=${exclude}`, {
+  const response = await fetch(`${url}?date=${pullDate || 0}&exclude=${exclude}`, {
     method: 'GET',
-    headers: {
-      'X-Secret': secret,
-    },
+    headers: { 'X-Secret': secret },
   })
 
   const { data } = await response.json()
 
   if (data?.length) {
     const map = {}
-    let shouldRender = false
+    let changed = false
 
     for (const note of noter.notes) {
       map[note.id] = note
     }
 
+    // Keep the newest of each note.
     for (const { raw: note } of data) {
       if (!map[note.id]?.updatedAt || map[note.id].updatedAt < note.updatedAt) {
         map[note.id] = note
-        shouldRender = true
+        changed = true
       }
     }
 
-    if (shouldRender) {
+    if (changed) {
       noter.notes = Object.values(map)
       noter.render()
       noter.save()
@@ -321,12 +281,10 @@ noter.push = async () => {
     return
   }
 
-  const notes = noter.notes.filter((note) => {
-    return +note.updatedAt > (+storage.push_date || 0) && note.msg
-  })
-
+  const pushDate = +storage.push_date || 0
+  const notes = noter.notes.filter((note) => +note.updatedAt > pushDate && note.msg)
   const now = Date.now()
-  const [url, secret] = storage.config.sync_url.split('#')
+  const { url, secret } = syncTarget()
 
   if (notes.length) {
     await fetch(url, {
@@ -342,174 +300,163 @@ noter.push = async () => {
   storage.push_date = now
 }
 
+// Purge notes that have been in the trash for over TRASH_TTL, at most once per CLEAR_TRASH_COOLDOWN.
 noter.clearTrash = () => {
-  if (storage.last_clear_trash > Date.now() - 8e7) {
+  const now = Date.now()
+
+  if (storage.last_clear_trash > now - CLEAR_TRASH_COOLDOWN) {
     return
   }
 
-  storage.last_clear_trash = Date.now()
+  storage.last_clear_trash = now
 
-  noter.notes = noter.notes.filter((note) => {
-    if (note.workspace !== -1) {
-      return true
-    }
-
-    if (note.removeAt > Date.now() - 864e5 * 30) {
-      return true
-    }
-  })
+  noter.notes = noter.notes.filter((note) => note.workspace !== TRASH || note.removeAt > now - TRASH_TTL)
 
   noter.save()
 }
 
+/**
+ * Sort helpers
+ * ============
+ */
+
+const overlaps = (a, b) =>
+  a.x < b.x + b.w + SPACING && a.x + a.w + SPACING > b.x && a.y < b.y + b.h + SPACING && a.y + a.h + SPACING > b.y
+
+// How far right `note` must move to clear the placed notes it overlaps (it may still overlap others).
+const overlapShift = (note, placed) => {
+  let shift = 0
+
+  for (const other of placed) {
+    if (overlaps(note, other)) {
+      shift = Math.max(shift, other.x + other.w + SPACING - note.x)
+    }
+  }
+
+  return shift
+}
+
+// First free position on the SPACING grid, scanning rows top to bottom, each row left to right.
+// Leaves `note` there and returns true, or returns false.
+const findFreePosition = (note, placed, screenWidth, screenHeight) => {
+  for (let y = SPACING; y <= screenHeight - note.h; y += SPACING) {
+    let x = SPACING
+
+    while (x <= screenWidth - note.w) {
+      note.x = x
+      note.y = y
+
+      // Every grid x left of the right edge (plus gap) of an overlapping note overlaps it as well, so the scan
+      // jumps to the first grid x past it: the same result as testing each grid x, with far fewer tests.
+      let skipTo = 0
+
+      for (const other of placed) {
+        if (overlaps(note, other)) {
+          skipTo = Math.max(skipTo, other.x + other.w + SPACING)
+        }
+      }
+
+      if (!skipTo) {
+        return true
+      }
+
+      x = SPACING + Math.ceil((skipTo - SPACING) / SPACING) * SPACING
+    }
+  }
+
+  return false
+}
+
+// Pack the current workspace's notes into the screen: columns from left to right, tallest notes first.
 noter.sort = (screenWidth, screenHeight) => {
-  if (!noter.notes.length) {
+  const workspace = currentWorkspace()
+  const unplaced = noter.notes.filter((note) => note.workspace === workspace).sort((a, b) => b.h - a.h)
+
+  if (!unplaced.length) {
     return
   }
 
-  // Get current workspace notes
-  const workspace = +storage.workspace || 0
-  const workspaceNotes = noter.notes.filter((note) => note.workspace === workspace)
+  screenWidth ||= holder.w_w - 50
+  screenHeight ||= holder.w_h
 
-  if (!workspaceNotes.length) {
-    return
+  const placed = []
+  let currentX = SPACING
+  let currentY = SPACING
+
+  const place = (index) => {
+    placed.push(unplaced.splice(index, 1)[0])
   }
 
-  // Available screen dimensions
-  if (!screenWidth) {
-    screenWidth = holder.w_w - 50
-  }
+  while (unplaced.length) {
+    // Below the last note of the current column, the tallest note that fits. A note pushed right by an
+    // overlap must still fit the screen width.
+    const index = unplaced.findIndex((note) => {
+      if (currentY + note.h + SPACING > screenHeight) {
+        return false
+      }
 
-  if (!screenHeight) {
-    screenHeight = holder.w_h
-  }
+      note.x = currentX
+      note.y = currentY
 
-  // Sort notes by height (tallest first) for better column packing
-  const sortedNotes = [...workspaceNotes].sort((a, b) => b.h - a.h)
+      const shift = overlapShift(note, placed)
+      note.x += shift
 
-  // Column-based packing algorithm (top to bottom, left to right)
-  const placedNotes = []
-  const unplacedNotes = [...sortedNotes]
-  let currentX = config.spacing
-  let currentY = config.spacing
+      return shift === 0 || note.x + note.w <= screenWidth
+    })
 
-  while (unplacedNotes.length > 0) {
-    let notePlaced = false
+    if (index !== -1) {
+      currentY += unplaced[index].h + SPACING
+      place(index)
+      continue
+    }
 
-    // Try to find the tallest note that fits in current column
-    for (let i = 0; i < unplacedNotes.length; i++) {
-      const note = unplacedNotes[i]
+    // The column is full: start a new one at the first free position for the tallest remaining note.
+    const note = unplaced[0]
+    let found = findFreePosition(note, placed, screenWidth, screenHeight)
 
-      // Check if note fits in current column
-      if (currentY + note.h + config.spacing <= screenHeight) {
-        // Place note in current column
-        note.x = currentX
-        note.y = currentY
-        note.updatedAt = Date.now()
+    if (!found) {
+      note.x = SPACING
+      note.y = SPACING
 
-        // Check for overlaps and shift if necessary
-        const shiftAmount = helper.shiftOverlappingNotes(note, placedNotes)
-        if (shiftAmount > 0) {
-          note.x += shiftAmount
+      const shift = overlapShift(note, placed)
 
-          // Check if shifted position still fits within screen bounds
-          if (note.x + note.w > screenWidth) {
-            // If it doesn't fit, try to find a better position
-            continue
-          }
-        }
-
-        currentY += note.h + config.spacing
-
-        // Remove note from unplaced list
-        unplacedNotes.splice(i, 1)
-        placedNotes.push(note)
-        notePlaced = true
-        break
+      if (shift > 0 && note.x + shift + note.w <= screenWidth) {
+        note.x += shift
+        found = true
       }
     }
 
-    // If no note fits in current column, find best position for next note
-    if (!notePlaced) {
-      // Find the best available position for the tallest remaining note
-      let foundPosition = false
-
-      if (unplacedNotes.length > 0) {
-        const note = unplacedNotes[0]
-
-        // Try to find a position that fits
-        for (let testY = config.spacing; testY <= screenHeight - note.h; testY += config.spacing) {
-          for (let testX = config.spacing; testX <= screenWidth - note.w; testX += config.spacing) {
-            // Set temporary position for overlap checking
-            note.x = testX
-            note.y = testY
-            note.updatedAt = Date.now()
-
-            // Check if this position overlaps with any placed notes
-            let canPlace = true
-            for (const placedNote of placedNotes) {
-              if (helper.doNotesOverlap(note, placedNote)) {
-                canPlace = false
-                break
-              }
-            }
-
-            if (canPlace) {
-              foundPosition = true
-              break
-            }
-          }
-          if (foundPosition) break
-        }
-
-        // If no direct position found, try shifting approach
-        if (!foundPosition) {
-          // Try placing at leftmost position and shift if needed
-          note.x = config.spacing
-          note.y = config.spacing
-          note.updatedAt = Date.now()
-
-          const shiftAmount = helper.shiftOverlappingNotes(note, placedNotes)
-          if (shiftAmount > 0 && note.x + shiftAmount + note.w <= screenWidth) {
-            note.x += shiftAmount
-            foundPosition = true
-          }
-        }
-
-        // Place the note at the best position found
-        if (foundPosition) {
-          currentX = note.x
-          currentY = note.y + note.h + config.spacing
-
-          unplacedNotes.splice(0, 1)
-          placedNotes.push(note)
-        } else {
-          // If still can't place, place it at a random position on screen
-          const randomX = Math.floor(Math.random() * (screenWidth - note.w - config.spacing)) + config.spacing
-          const randomY = Math.floor(Math.random() * (screenHeight - note.h - config.spacing)) + config.spacing
-
-          note.x = randomX
-          note.y = randomY
-          note.updatedAt = Date.now()
-
-          // Update current position for next iteration
-          currentX = config.spacing
-
-          unplacedNotes.splice(0, 1)
-          placedNotes.push(note)
-        }
-      }
+    if (found) {
+      currentX = note.x
+      currentY = note.y + note.h + SPACING
+    } else {
+      note.x = Math.floor(Math.random() * (screenWidth - note.w - SPACING)) + SPACING
+      note.y = Math.floor(Math.random() * (screenHeight - note.h - SPACING)) + SPACING
+      currentX = SPACING
     }
+
+    place(0)
   }
 
-  // Re-render and save
+  const now = Date.now()
+
+  for (const note of placed) {
+    note.updatedAt = now
+  }
+
   noter.render()
   noter.save()
 
   logger.debug('noter: Sorted notes using column-based packing algorithm with overlap shifting')
 }
 
-noter.boot = () => {
+/**
+ * Boot
+ * ====
+ */
+
+// Drag a note by its top bar; resize it from the bottom-right corner of its editor.
+const bootDrag = () => {
   const state = {
     resize: false,
     move: false,
@@ -517,52 +464,31 @@ noter.boot = () => {
     deltaY: 0,
   }
 
-  event.on('note_remove', (id) => {
-    noter.remove(id)
-  })
-
-  event.on('note_mark', (mark) => {
-    const [id, status] = mark.split(',')
-    noter.mark(id, status)
-  })
-
-  // Handle move
   window.note_box.addEventListener('mousedown', (event) => {
-    // Prevent right mouse
+    // Right button
     if (event.which === 3) {
       return
     }
 
-    const { target } = event
+    const { target, clientX, clientY } = event
+    const editorId = target.getAttribute('note-editor-id')
+    const moveId = target.getAttribute('note-move-id')
 
-    // Detect resize
-    if (target.getAttribute('note-editor-id') !== null) {
-      // TODO: Handle disable select when resize
-      const cx = event.clientX
-      const cy = event.clientY
-      const noteId = +target.getAttribute('note-editor-id')
-      const noteIndex = noter.notes.findIndex((note) => note.id == noteId)
-      const note = noter.notes[noteIndex]
+    if (editorId !== null) {
+      const note = findNote(editorId)
 
-      // Detect mouse down over resize btn
-      if (note.x + note.w - cx < 15 && note.y + note.h - cy < 15) {
-        state.resize = noteId
+      if (note.x + note.w - clientX < RESIZE_HANDLE && note.y + note.h - clientY < RESIZE_HANDLE) {
+        state.resize = editorId
       }
     }
 
-    if (target.getAttribute('note-move-id') !== null) {
-      // Disable text selection
+    if (moveId !== null) {
+      const note = findNote(moveId)
+
       document.body.style.userSelect = 'none'
-
-      const noteId = +target.getAttribute('note-move-id')
-      const noteIndex = noter.notes.findIndex((note) => note.id == noteId)
-
-      // Fix position mouse vs note
-      state.deltaX = event.clientX - noter.notes[noteIndex].x
-      state.deltaY = event.clientY - noter.notes[noteIndex].y
-
-      // Start move handle
-      state.move = noteId
+      state.deltaX = clientX - note.x
+      state.deltaY = clientY - note.y
+      state.move = moveId
     }
   })
 
@@ -574,7 +500,7 @@ noter.boot = () => {
     event.preventDefault()
 
     noter.call.move.execute(() => {
-      const dom = window[`noteid_${state.move}`]
+      const dom = noteElement(state.move)
 
       if (dom) {
         const x = Math.min(holder.w_w - 20, Math.max(event.clientX - state.deltaX, 0))
@@ -585,41 +511,97 @@ noter.boot = () => {
   })
 
   window.addEventListener('mouseup', (event) => {
-    // Recover text selection
     document.body.style.userSelect = ''
 
     if (state.move !== false) {
-      const x = event.clientX - state.deltaX
-      const y = event.clientY - state.deltaY
-      const note = noter.notes.find((e) => e.id == state.move)
+      const note = findNote(state.move)
 
       if (note) {
-        note.x = Math.max(0, Math.min(holder.w_w, x))
-        note.y = Math.max(0, Math.min(holder.w_h, y))
+        note.x = Math.max(0, Math.min(holder.w_w, event.clientX - state.deltaX))
+        note.y = Math.max(0, Math.min(holder.w_h, event.clientY - state.deltaY))
         note.updatedAt = Date.now()
       }
 
-      // End move handle
       state.move = false
-
-      // Save when done move a note
       noter.save()
     } else if (state.resize !== false) {
-      const note = noter.notes.find((e) => e.id == state.resize)
+      const note = findNote(state.resize)
 
       if (note) {
-        note.w = window['noteid_' + state.resize].offsetWidth
-        note.h = window['noteid_' + state.resize].offsetHeight
+        const dom = noteElement(state.resize)
+        note.w = dom.offsetWidth
+        note.h = dom.offsetHeight
         note.updatedAt = Date.now()
       }
 
-      // End resize handle
       state.resize = false
-
-      // Save when done move a note
       noter.save()
     }
   })
+}
+
+// Click the sort button to pack into the screen, or hold and drag it to pack into the area up to the mouse.
+const bootSortButton = () => {
+  const caller = util.throttle(100)
+  let dragging = false
+  let x = 0
+  let y = 0
+
+  window.btn_sort_note.addEventListener('mousedown', (event) => {
+    dragging = true
+    x = event.clientX
+    y = event.clientY
+
+    caller.execute(() => noter.sort())
+  })
+
+  window.addEventListener('mousemove', (event) => {
+    if (!event.buttons || !dragging) {
+      return
+    }
+
+    if (Math.abs(event.clientX - x) < 5 && Math.abs(event.clientY - y) < 5) {
+      return
+    }
+
+    x = event.clientX
+    y = event.clientY
+
+    caller.execute(() => noter.sort(x, y + 100))
+  })
+
+  window.addEventListener('mouseup', () => {
+    dragging = false
+  })
+}
+
+noter.boot = () => {
+  event.on('note_remove', (id) => noter.remove(id))
+
+  event.on('note_mark', (mark) => {
+    const [id, status] = mark.split(',')
+    noter.mark(id, status)
+  })
+
+  event.on('noter_add', () => {
+    noter.add(noter.createObject())
+    noter.save()
+  })
+
+  // 0 -> 1 -> ... -> number_of_workspace - 1 -> trash -> 0
+  event.on('noter_switch_workspace', () => {
+    const current = currentWorkspace()
+    const workspace = current > storage.config.number_of_workspace - 2 ? TRASH : current + 1
+
+    window.btn_switch_workspace.innerHTML = workspace === TRASH ? '🗑️' : workspace
+    storage.workspace = workspace
+
+    noter.save()
+    noter.render()
+  })
+
+  bootDrag()
+  bootSortButton()
 
   window.note_box.addEventListener('keyup', noter.handleOnChange)
   window.note_box.addEventListener('paste', noter.handleOnChange)
@@ -630,70 +612,7 @@ noter.boot = () => {
     }
   })
 
-  // Listen add note
-  event.on('noter_add', () => {
-    noter.add(noter.createObject())
-    noter.save()
-  })
-
-  // Listen switch workspace
-  event.on('noter_switch_workspace', () => {
-    let workspace = +storage.workspace || 0
-
-    if (workspace > storage.config.number_of_workspace - 2) {
-      workspace = -1
-    } else {
-      workspace++
-    }
-
-    window.btn_switch_workspace.innerHTML = workspace === -1 ? '🗑️' : workspace
-    storage.workspace = workspace
-
-    noter.save()
-    noter.render()
-  })
-
-  // Handle drag to sort
-  if (window.btn_sort_note) {
-    let resizing = false
-    let x = 0
-    let y = 0
-
-    const caller = util.throttle(100)
-
-    window.btn_sort_note.addEventListener('mousedown', (event) => {
-      resizing = true
-      x = event.clientX
-      y = event.clientY
-
-      caller.execute(() => {
-        noter.sort()
-      })
-    })
-
-    window.addEventListener('mousemove', (event) => {
-      if (!event.buttons || !resizing) {
-        return
-      }
-
-      if (Math.abs(event.clientX - x) < 5 && Math.abs(event.clientY - y) < 5) {
-        return
-      }
-
-      x = event.clientX
-      y = event.clientY
-
-      caller.execute(() => {
-        noter.sort(x, y + 100)
-      })
-    })
-
-    window.addEventListener('mouseup', () => {
-      resizing = false
-    })
-  }
-
-  // Listen sync notes cross tab
+  // Another tab saved newer notes.
   chrome.storage.onChanged.addListener((change, namespace) => {
     if (namespace !== 'local') {
       return
