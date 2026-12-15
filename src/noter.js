@@ -345,7 +345,8 @@ const SORT_WIDTHS = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
 const SORT_HEIGHT_CUTS = [0, 30, 60, 90, 120, 150]
 
 // How strongly sort pulls the notes to the left, against leaving holes: 0 = the tightest layout wherever it
-// lies, 0.5 = slightly left, 1 = clearly left (about 2% more trapped space), 2 = strongly left.
+// lies, 0.5 = left with few holes, 1 = a little further left for about 20% more trapped space (and 3 in 10
+// fewer exact tilings), 2 = strongly left.
 const LEFT_PULL = 0.5
 
 const containsRect = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h

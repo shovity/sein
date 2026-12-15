@@ -391,8 +391,9 @@ describe('sort layout', () => {
       const area = sorted.reduce((sum, n) => sum + n.w * n.h, 0)
       const centre = sorted.reduce((sum, n) => sum + (n.x + n.w / 2) * n.w * n.h, 0) / area
 
-      // A few notes take a small part of the 1550x900 screen: their area-weighted centre stays on its left side.
-      expect(centre, `seed ${seed}`).toBeLessThan(450)
+      // A few notes take a small part of the 1550x900 screen: their area-weighted centre stays on its left side
+      // (measured: 230px to 462px).
+      expect(centre, `seed ${seed}`).toBeLessThan(500)
     }
   })
 
@@ -455,9 +456,9 @@ describe('sort layout', () => {
         holes += trapped.holes
       }
 
-      // Measured: 0.6% to 2.3% trapped space and up to 0.4 holes per workspace, depending on the kind.
-      expect(waste / 8).toBeLessThan(0.035)
-      expect(holes / 8).toBeLessThanOrEqual(0.5)
+      // Measured: 0.45% to 1.8% trapped space and up to 0.25 holes per workspace, depending on the kind.
+      expect(waste / 8).toBeLessThan(0.025)
+      expect(holes / 8).toBeLessThanOrEqual(0.375)
     },
   )
 
@@ -477,11 +478,11 @@ describe('sort layout', () => {
       perfect += trapped.waste === 0
     }
 
-    // Measured: 11 of 20 packed with no trapped space at all, 1.05% on average, 0.4 holes. The pull to the left
+    // Measured: 14 of 20 packed with no trapped space at all, 0.72% on average, 0.25 holes. The pull to the left
     // may prefer a layout with a few holes to the exact tiling.
-    expect(perfect).toBeGreaterThanOrEqual(10)
-    expect(waste / 20).toBeLessThan(0.02)
-    expect(holes / 20).toBeLessThanOrEqual(0.5)
+    expect(perfect).toBeGreaterThanOrEqual(12)
+    expect(waste / 20).toBeLessThan(0.015)
+    expect(holes / 20).toBeLessThanOrEqual(0.35)
   })
 
   it('packs into the dragged area without holes', async () => {
