@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+SEIN is a Manifest V3 Chrome extension that overrides the New Tab page (`chrome_url_overrides.newtab` → `app/index.html`). It shows a random wallpaper (image + optional video), top sites/bookmarks, and draggable sticky notes organized into workspaces, with optional sync to a remote server. Plain JavaScript (no TypeScript, no framework), no background service worker, no content scripts.
+
+## Commands
+
+```bash
+yarn dev      # webpack --watch, development mode (inline source maps)
+yarn build    # production bundle
+yarn lint     # eslint . --fix
+yarn format   # prettier --write .
+```
+
+There are no tests. To try changes, load the `app/` directory as an unpacked extension in `chrome://extensions` and reload it after a build.
+
+Webpack bundles `src/index.js` into `app/js/index.bundle.js`. The bundle is committed on purpose, so that a fresh `git clone` can be loaded as an extension without building. After changing anything in `src/`, run `yarn build` (production, not `dev`) and commit the updated bundle together with the source change.
+
+Prettier style: no semicolons, single quotes, trailing commas, 2-space indent, 120-char lines.
+
+## Architecture
+
+- **`app/`** is the extension as loaded by Chrome: `manifest.json`, `index.html` (all markup), `css/index.css`, and the default images and videos.
+- **`src/index.js`** is the entry point. It sets the global `window.holder` (viewport size plus `code_tables` text-expansion snippets), boots `wallpaper`, `noter` and `bookmark`, mounts the click emitter, and merges defaults into `storage.config`. `setting.js` and `waver.js` run on import.
+- **DOM access by element id**: modules reach elements as `window.<id>` (for example `window.btn_switch_workspace`, `window.modal_content`, `window.wall`), so ids in `index.html` are effectively the API. Renaming an id means updating the JS.
+- **`src/prototype.js`** extends built-in prototypes (`HTMLElement.prototype.addClass/removeClass`, `NodeList/HTMLCollection.prototype.toArray`, `Array.prototype.sum`). Code throughout depends on these.
+- ESLint globals (`.eslintrc.js`) declare `holder` and `chrome` as browser globals.
+
+### Event flow
+
+- `core/event.js` is a minimal pub/sub (`on`, `emit`, `next`, where `next` emits on a `setTimeout`).
+- `core/emitter.js`: the `click` emitter uses one delegated body click listener and walks up to 5 parents looking for a `click-emit="name:payload"` attribute, then calls `event.next(name, payload, { target, domEvent })`. A payload that starts with `?` is parsed as a query string into an object. UI actions are wired this way: add `click-emit` in HTML, then handle it with `event.on('name', ...)` in a module (for example `note_remove`, `noter_add`, `noter_switch_workspace`, `setting_open`).
+
+### Two storage layers
+
+Keep these apart:
+
+- **`core/storage.js`** is a `Proxy` over `window.localStorage` with JSON serialization (`storage.config`, `storage.workspace`, `storage.pull_date`, `storage.push_date`, `storage.wallpapers` (active ones only, cached), `storage.last_clear_trash`). It is synchronous. `storage.config` is the user JSON config edited in the settings panel (`log_level`, `number_of_workspace`, `sync_url`).
+- **`chrome.storage.local`** (with `unlimitedStorage`) holds bulky or shared data: `notes` and `version`, the full `wallpapers` list, and `wallpaper_videos_N` data. Backup and restore in `setting.js` dumps and loads all of `chrome.storage.local`.
+
+### Noter (`src/noter.js`, the bulk of the logic)
+
+- `noter.notes` is the in-memory array. Each change sets `note.updatedAt = Date.now()` and calls `noter.save()`, which writes `notes` plus a new `version` timestamp to `chrome.storage.local` and schedules a debounced `push`.
+- **Cross-tab sync**: `chrome.storage.onChanged` replaces the local notes when the incoming `version` is newer than `noter.version`.
+- **Remote sync**: `storage.config.sync_url` has the form `<url>#<secret>`, and the secret is sent as the `X-Secret` header. `push` POSTs notes with `updatedAt > push_date`. `pull` GETs `?date=<pull_date>&exclude=id:updatedAt,...` (limited by `pull_cooldown`, 10s) and merges by newest `updatedAt`. Any change that should propagate must bump `updatedAt`. Sorting does this too (see the latest commit).
+- **Workspaces**: `note.workspace` is a number, and `storage.workspace` is the current one. `-1` is the trash: removing a non-empty note moves it there with `removeAt`, and `clearTrash` purges entries older than 30 days.
+- `noter.sort` is a bin-packing layout for the current workspace's notes, triggered by `btn_sort_note` (click, or drag to set the area).
+
+`documents/` contains longer design notes (`core.md`, `noter.md`, `architetcture.md`). They are partly aspirational: for example, they mention TypeScript and testing, which this repo does not use. Prefer the code when the two disagree.

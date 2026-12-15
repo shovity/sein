@@ -8,7 +8,6 @@ This document provides detailed information about the core modules used in the a
 - [Event](#event)
 - [Logger](#logger)
 - [Storage](#storage)
-- [Store](#store)
 - [Util](#util)
 
 ## Emitter
@@ -118,53 +117,6 @@ const value = storage.key
 
 // Access raw storage
 const rawStorage = storage.origin
-```
-
-## Store
-
-The Store module provides a reactive state management system with DOM binding.
-
-### Features
-
-- Reactive state management
-- DOM element binding
-- Automatic UI updates
-- Event emission on state changes
-- Support for various input types
-
-### Usage
-
-```javascript
-// Set a value
-store.key = 'value'
-
-// Set with options
-store.key = {
-  value: 'value',
-  ta: 'innerHTML', // target attribute
-}
-
-// Get a value
-const value = store.key
-
-// Watch for changes
-store.watch({ loadValue: true })
-```
-
-### DOM Binding
-
-```html
-<!-- Text content -->
-<div store-bind="key"></div>
-
-<!-- Input elements -->
-<input store-bind="key" type="text" />
-<input store-bind="key" type="checkbox" />
-<textarea store-bind="key"></textarea>
-<select store-bind="key"></select>
-
-<!-- Image -->
-<img store-bind="key" />
 ```
 
 ## Util

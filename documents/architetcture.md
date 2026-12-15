@@ -7,7 +7,6 @@ This document outlines the architecture of our Chrome extension project, which f
 ```
 ├── src/                    # Source code directory
 │   ├── core/              # Core functionality modules
-│   │   ├── store.js       # State management
 │   │   ├── util.js        # Utility functions
 │   │   ├── event.js       # Event handling
 │   │   ├── logger.js      # Logging system
@@ -31,7 +30,6 @@ This document outlines the architecture of our Chrome extension project, which f
 ### 1. Core Module (`src/core/`)
 The core module provides fundamental functionality used throughout the extension:
 
-- **store.js**: Implements state management using a functional approach
 - **util.js**: Contains shared utility functions
 - **event.js**: Handles event management and dispatching
 - **logger.js**: Provides logging capabilities
@@ -56,17 +54,12 @@ Each feature module is self-contained and follows a functional programming appro
 - Dependencies are explicitly declared
 - Modules communicate through well-defined interfaces
 
-### 2. State Management
-- Centralized state management through `store.js`
-- Immutable state updates
-- Predictable state changes
-
-### 3. Event Handling
+### 2. Event Handling
 - Event-driven architecture using the emitter pattern
 - Decoupled event handling
 - Asynchronous event processing
 
-### 4. Storage Management
+### 3. Storage Management
 - Secure data storage using Chrome storage API
 - Data persistence and synchronization
 - Error handling and recovery
