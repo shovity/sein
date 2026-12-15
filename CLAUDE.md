@@ -14,6 +14,7 @@ yarn build    # production bundle
 yarn lint     # eslint . --fix
 yarn format   # prettier --write .
 yarn test     # vitest run (jsdom)
+yarn coverage # tests + V8 coverage of src/ (text summary, HTML in coverage/)
 ```
 
 `yarn test` runs the Vitest + jsdom suite in `test/`. The tests are characterization tests: they pin the current behavior as a safety net for refactoring. Each test boots the real app through `test/helpers/bootApp.js`, which loads the markup of `app/index.html`, installs fake `chrome` (`fakeChrome.js`) and `fetch` (`fakeFetch.js`) objects with fake timers, and imports `src/index.js`. Tests act and assert only through the DOM, `chrome.storage.local`, localStorage and recorded requests, and never import internal modules, so internals can change freely. Behavior that looks like a bug but is pinned as-is carries a `// CURRENT BEHAVIOR:` comment. jsdom under Vitest has no `window.<id>` named access, so `bootApp` defines those getters itself. An unexpected `console.error` (the app's `logger.error`) fails the test (`test/helpers/setup.js`); a test that expects one stubs `console.error` itself. `test/harness.test.js` checks the harness against browser behavior the app relies on.

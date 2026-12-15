@@ -8,5 +8,11 @@ export default defineConfig({
     },
     include: ['test/**/*.test.js'],
     setupFiles: ['test/helpers/setup.js'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**'],
+      reporter: ['text', 'html'],
+      reportsDirectory: 'coverage',
+    },
   },
 })
