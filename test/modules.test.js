@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, onTestFinished } from 'vitest'
 import { bootApp } from './helpers/bootApp'
 import { makeNote, NOW, DAY, BACKUP_FIXTURE } from './helpers/fixtures'
 
@@ -43,6 +43,11 @@ describe('bookmark', () => {
   const boot = (localStorage = {}) => bootApp({ topSites: TOP_SITES, bookmarkTree: bookmarkTree(), localStorage })
   const labels = () => [...document.querySelectorAll('#bookmark_bar .label')].map((el) => el.textContent)
   const parentOf = (id) => document.querySelector(`[data-parent-id="${id}"]`).parentNode
+  const expectState = (id, state) => {
+    const { classList } = parentOf(id)
+    expect(classList.contains(state)).toBe(true)
+    expect(classList.contains(state === 'open' ? 'close' : 'open')).toBe(false)
+  }
 
   it('renders most visited and the bookmark tree', async () => {
     await boot()
@@ -60,19 +65,19 @@ describe('bookmark', () => {
     const app = await boot()
 
     await app.click('[data-parent-id="tools-5"]')
-    expect(parentOf('tools-5').className).toBe('parent close')
+    expectState('tools-5', 'close')
     expect(app.ls('bookmark:parent:tools-5')).toBe('close')
 
     await app.click('[data-parent-id="tools-5"] .label')
-    expect(parentOf('tools-5').className).toBe('parent open')
+    expectState('tools-5', 'open')
     expect(app.ls('bookmark:parent:tools-5')).toBe('open')
   })
 
   it('stored state is applied on render', async () => {
     await boot({ 'bookmark:parent:tools-5': 'close' })
 
-    expect(parentOf('tools-5').className).toBe('parent close')
-    expect(parentOf('Bookmarks bar-0').className).toBe('parent open')
+    expectState('tools-5', 'close')
+    expectState('Bookmarks bar-0', 'open')
   })
 
   it('bookmark change re-renders', async () => {
@@ -141,11 +146,16 @@ describe('setting', () => {
   it('backup downloads chrome.storage.local and localStorage', async () => {
     const app = await bootApp({ chromeLocal: { notes: [makeNote()], version: NOW - DAY } })
     let blob = null
+    // jsdom has no URL.createObjectURL: stub it for this test only.
     URL.createObjectURL = vi.fn((b) => {
       blob = b
       return 'blob:backup'
     })
     URL.revokeObjectURL = vi.fn()
+    onTestFinished(() => {
+      delete URL.createObjectURL
+      delete URL.revokeObjectURL
+    })
     let download = null
     vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
       download = this.download

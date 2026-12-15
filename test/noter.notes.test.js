@@ -138,6 +138,41 @@ describe('note lifecycle', () => {
     expect(app.renderedNoteIds()).toEqual([])
   })
 
+  it('paste saves msg', async () => {
+    const note = makeNote()
+    const app = await boot([note])
+    await app.advance(1000)
+
+    await app.pasteInNote(note.id, 'pasted <i>text</i>')
+
+    expect(stored(app, note.id)).toMatchObject({ msg: 'pasted <i>text</i>', updatedAt: Date.now() })
+  })
+
+  it('resize from the bottom-right corner saves the new size', async () => {
+    const note = makeNote({ x: 100, y: 100, w: 300, h: 100 })
+    const app = await boot([note])
+    await app.advance(1000)
+    // jsdom has no layout: give the note the size the browser would report after the user resized it.
+    Object.defineProperty(app.noteEl(note.id), 'offsetWidth', { configurable: true, value: 420 })
+    Object.defineProperty(app.noteEl(note.id), 'offsetHeight', { configurable: true, value: 180 })
+
+    await app.mouse('mousedown', `[note-editor-id="${note.id}"]`, { clientX: 395, clientY: 195 })
+    await app.mouse('mouseup', null, { clientX: 515, clientY: 275 })
+
+    expect(stored(app, note.id)).toMatchObject({ w: 420, h: 180, updatedAt: Date.now() })
+  })
+
+  it('mouseup after a click away from the corner does not resize', async () => {
+    const note = makeNote({ x: 100, y: 100, w: 300, h: 100 })
+    const app = await boot([note])
+    Object.defineProperty(app.noteEl(note.id), 'offsetWidth', { configurable: true, value: 420 })
+
+    await app.mouse('mousedown', `[note-editor-id="${note.id}"]`, { clientX: 200, clientY: 150 })
+    await app.mouse('mouseup', null, { clientX: 200, clientY: 150 })
+
+    expect(stored(app, note.id)).toMatchObject({ w: 300, h: 100, updatedAt: note.updatedAt })
+  })
+
   it('drag moves note and clamps to viewport', async () => {
     const note = makeNote({ x: 100, y: 100 })
     const app = await boot([note])

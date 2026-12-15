@@ -1,4 +1,24 @@
-import { afterEach } from 'vitest'
+import { afterEach, beforeEach, vi } from 'vitest'
 import { cleanupApp } from './bootApp'
+import { resetNoteIds } from './fixtures'
 
-afterEach(cleanupApp)
+// The app reports problems through console.error (logger.error) without throwing, so an unexpected
+// console.error fails the test. A test that expects one stubs console.error itself.
+let consoleErrors = []
+
+beforeEach(() => {
+  resetNoteIds()
+  consoleErrors = []
+  vi.spyOn(console, 'error').mockImplementation((...args) => {
+    consoleErrors.push(args)
+  })
+})
+
+afterEach(() => {
+  const errors = consoleErrors
+  cleanupApp()
+
+  if (errors.length) {
+    throw new Error(`Unexpected console.error:\n${errors.map((args) => args.join(' ')).join('\n')}`)
+  }
+})

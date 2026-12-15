@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { vi } from 'vitest'
 import { createFakeChrome } from './fakeChrome'
 import { createFakeFetch } from './fakeFetch'
-import { NOW, resetNoteIds } from './fixtures'
+import { NOW } from './fixtures'
 
 const INDEX_HTML = readFileSync(resolve(process.cwd(), 'app/index.html'), 'utf8')
 const BODY_HTML = INDEX_HTML.match(/<body[^>]*>([\s\S]*)<\/body>/)[1].replace(/<script[\s\S]*?<\/script>/g, '')
@@ -18,41 +18,30 @@ const FAKED_TIMERS = [
   'cancelAnimationFrame',
 ]
 
-// Listeners the app adds to `window` survive between boots in one test file, so they are tracked and removed.
-let windowListeners = []
+// Listeners added during a boot survive into the next boot in the same test file (window, document and
+// <html> outlive a boot), so every addEventListener call is tracked and undone by cleanupApp.
+let trackedListeners = []
 let originalAddEventListener = null
 
-const trackWindowListeners = () => {
-  originalAddEventListener = window.addEventListener
-  window.addEventListener = function (...args) {
-    windowListeners.push(args)
+const trackListeners = () => {
+  originalAddEventListener = window.EventTarget.prototype.addEventListener
+  window.EventTarget.prototype.addEventListener = function (...args) {
+    trackedListeners.push([this, args])
     return originalAddEventListener.apply(this, args)
   }
 }
 
-export const cleanupApp = () => {
-  for (const args of windowListeners) {
-    window.removeEventListener(...args)
-  }
-
-  windowListeners = []
-  idObserver?.disconnect()
-  idObserver = null
-
-  if (originalAddEventListener) {
-    window.addEventListener = originalAddEventListener
-    originalAddEventListener = null
-  }
-
-  vi.useRealTimers()
-  vi.restoreAllMocks()
-  delete globalThis.chrome
-  delete globalThis.fetch
-}
-
 // Browsers expose elements with an id as `window.<id>` and the app relies on it; jsdom under Vitest does not.
+// Getters are defined synchronously whenever an element with an id enters the page or gets an id.
+let exposedIds = []
+let restoreIdHooks = []
+
 const exposeIds = (root) => {
-  const els = root.querySelectorAll ? [...root.querySelectorAll('[id]')] : []
+  if (!root || root.nodeType !== 1) {
+    return
+  }
+
+  const els = [...root.querySelectorAll('[id]')]
 
   if (root.id) {
     els.push(root)
@@ -61,20 +50,86 @@ const exposeIds = (root) => {
   for (const { id } of els) {
     if (!Object.getOwnPropertyDescriptor(window, id)) {
       Object.defineProperty(window, id, { configurable: true, get: () => document.getElementById(id) ?? undefined })
+      exposedIds.push(id)
     }
   }
 }
 
-let idObserver = null
+const hook = (proto, name, after) => {
+  const descriptor = Object.getOwnPropertyDescriptor(proto, name)
+  const original = descriptor.value
+
+  proto[name] = function (...args) {
+    const result = original.apply(this, args)
+    after(this, args)
+    return result
+  }
+
+  restoreIdHooks.push(() => Object.defineProperty(proto, name, descriptor))
+}
+
+const hookSetter = (proto, name) => {
+  const descriptor = Object.getOwnPropertyDescriptor(proto, name)
+
+  Object.defineProperty(proto, name, {
+    ...descriptor,
+    set(value) {
+      descriptor.set.call(this, value)
+      exposeIds(this)
+    },
+  })
+
+  restoreIdHooks.push(() => Object.defineProperty(proto, name, descriptor))
+}
 
 const watchIds = () => {
+  const { Node, Element } = window
+
+  hook(Node.prototype, 'appendChild', (_, [node]) => exposeIds(node))
+  hook(Node.prototype, 'insertBefore', (_, [node]) => exposeIds(node))
+  hook(Node.prototype, 'replaceChild', (_, [node]) => exposeIds(node))
+  hook(Element.prototype, 'setAttribute', (el, [name]) => name.toLowerCase() === 'id' && exposeIds(el))
+  hook(Element.prototype, 'insertAdjacentHTML', (el) => exposeIds(el.parentElement || el))
+  hookSetter(Element.prototype, 'innerHTML')
+  hookSetter(Element.prototype, 'id')
+
   exposeIds(document.body)
-  idObserver = new window.MutationObserver((mutations) => {
-    for (const m of mutations) {
-      m.addedNodes.forEach((node) => node.nodeType === 1 && exposeIds(node))
-    }
-  })
-  idObserver.observe(document.body, { childList: true, subtree: true })
+}
+
+const unwatchIds = () => {
+  for (const restore of restoreIdHooks.reverse()) {
+    restore()
+  }
+
+  for (const id of exposedIds) {
+    delete window[id]
+  }
+
+  restoreIdHooks = []
+  exposedIds = []
+}
+
+const teardown = () => {
+  if (originalAddEventListener) {
+    window.EventTarget.prototype.addEventListener = originalAddEventListener
+    originalAddEventListener = null
+  }
+
+  for (const [target, args] of trackedListeners) {
+    target.removeEventListener(...args)
+  }
+
+  trackedListeners = []
+  unwatchIds()
+  delete globalThis.chrome
+  delete globalThis.fetch
+}
+
+// Called after each test (test/helpers/setup.js).
+export const cleanupApp = () => {
+  teardown()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 }
 
 const resolveTarget = (target) => {
@@ -108,8 +163,8 @@ export const bootApp = async ({
   fetch: fetchOptions,
   viewport = { w: 1600, h: 900 },
 } = {}) => {
-  cleanupApp()
-  resetNoteIds()
+  // A second boot in one test acts like reopening the tab: storage is reseeded, mocks the test set stay.
+  teardown()
 
   vi.useFakeTimers({ now: NOW, toFake: FAKED_TIMERS })
   vi.resetModules()
@@ -135,7 +190,7 @@ export const bootApp = async ({
   globalThis.fetch = fetch
   window.alert = vi.fn()
 
-  trackWindowListeners()
+  trackListeners()
   watchIds()
 
   const flush = async () => {
@@ -165,6 +220,13 @@ export const bootApp = async ({
       editor.innerHTML = html
       placeCaretAtEnd(editor)
       editor.dispatchEvent(new window.KeyboardEvent('keyup', { key, bubbles: true }))
+      await flush()
+    },
+
+    async pasteInNote(id, html) {
+      const editor = resolveTarget(`[note-editor-id="${id}"]`)
+      editor.innerHTML = html
+      editor.dispatchEvent(new window.Event('paste', { bubbles: true }))
       await flush()
     },
 

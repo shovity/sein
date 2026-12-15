@@ -1,4 +1,5 @@
-const clone = (value) => (value === undefined ? undefined : structuredClone(value))
+// chrome.storage serializes values like JSON (Date becomes a string, undefined is dropped).
+const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)))
 
 const createEvent = () => {
   const listeners = []
@@ -80,6 +81,17 @@ export const createFakeChrome = ({
     },
   }
 
+  // Like the chrome.* APIs: callback if one is given, a promise either way.
+  const answer = (cb, value) => {
+    const result = clone(value)
+
+    if (cb) {
+      queueMicrotask(() => cb(result))
+    }
+
+    return Promise.resolve(result)
+  }
+
   const bookmarkEvents = {
     onCreated: createEvent(),
     onRemoved: createEvent(),
@@ -99,12 +111,12 @@ export const createFakeChrome = ({
     },
 
     topSites: {
-      get: (cb) => queueMicrotask(() => cb(clone(fake.fixtures.topSites))),
+      get: (cb) => answer(cb, fake.fixtures.topSites),
     },
 
     bookmarks: {
       ...bookmarkEvents,
-      getTree: (cb) => queueMicrotask(() => cb(clone(fake.fixtures.bookmarkTree))),
+      getTree: (cb) => answer(cb, fake.fixtures.bookmarkTree),
       fire(name, ...args) {
         for (const fn of bookmarkEvents[name].listeners) {
           fn(...args)

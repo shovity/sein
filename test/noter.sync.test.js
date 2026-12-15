@@ -82,6 +82,24 @@ describe('push', () => {
     // CURRENT BEHAVIOR: push ignores the HTTP status, so a failed push is never retried.
     expect(app.ls('push_date')).toBeGreaterThan(editedAt)
   })
+
+  it('a note whose push failed is left out of the next push', async () => {
+    const first = makeNote()
+    const second = makeNote()
+    const app = await boot({ notes: [first, second], localStorage: { push_date: NOW, pull_date: NOW } })
+    app.fetch.respond('POST', { error: 'x' }, 500)
+    await app.advance(1000)
+    await app.typeInNote(first.id, 'lost')
+    await app.advance(5000)
+
+    app.fetch.respond('POST', { ok: true })
+    await app.typeInNote(second.id, 'saved')
+    await app.advance(5000)
+
+    // CURRENT BEHAVIOR: the edit pushed during the 500 is never sent again.
+    expect(posts(app)).toHaveLength(2)
+    expect(posts(app)[1].body.notes.map((n) => n.id)).toEqual([second.id])
+  })
 })
 
 describe('pull', () => {
@@ -174,6 +192,18 @@ describe('cross-tab sync', () => {
     app.chrome.simulateExternalChange({
       notes: { newValue: [makeNote({ id: '9000' })] },
       version: { newValue: version },
+    })
+    await app.advance(500)
+
+    expect(app.renderedNoteIds()).toEqual([note.id])
+  })
+
+  it('older version is ignored', async () => {
+    const { app, note, version } = await bootWith()
+
+    app.chrome.simulateExternalChange({
+      notes: { newValue: [makeNote({ id: '9000' })] },
+      version: { newValue: version - 1 },
     })
     await app.advance(500)
 
