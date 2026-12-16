@@ -52,5 +52,3 @@ Keep these apart:
 - **Remote sync**: `storage.config.sync_url` has the form `<url>#<secret>`, and the secret is sent as the `X-Secret` header. `push` POSTs notes with `updatedAt > push_date`. `pull` GETs `?date=<pull_date>&exclude=id:updatedAt,...` (limited by `pull_cooldown`, 10s) and merges by newest `updatedAt`. Any change that should propagate must bump `updatedAt`. Sorting does this too (see the latest commit).
 - **Workspaces**: `note.workspace` is a number, and `storage.workspace` is the current one. `-1` is the trash: removing a non-empty note moves it there with `removeAt`, and `clearTrash` purges entries older than 30 days.
 - `noter.sort` is a bin-packing layout for the current workspace's notes, triggered by `btn_sort_note` (click, or drag to set the area).
-
-`documents/` contains longer design notes (`core.md`, `noter.md`, `architetcture.md`). They are partly aspirational: for example, they mention TypeScript and testing, which this repo does not use. Prefer the code when the two disagree.
