@@ -349,6 +349,20 @@ const SORT_HEIGHT_CUTS = [0, 30, 60, 90, 120, 150]
 // fewer exact tilings), 2 = strongly left.
 const LEFT_PULL = 0.5
 
+// Sort may resize a note by up to this share of the size the user gave it, on each axis: narrower or shorter
+// to fit a spot, wider or taller to close a hole next to it. Never below the editor's minimum size (300px wide,
+// 80px plus the 20px top bar high), and never so small that its text needs a scrollbar.
+const SIZE_FLEX = 0.2
+const MIN_W = 300
+const MIN_H = 100
+const CONTROLS_H = 20
+
+// The narrower widths sort tries, as shares of the note's own width.
+const WIDTH_STEPS = [1, 0.95, 0.9, 0.85, 0.8]
+
+// How much more a hole that resizing cannot fill costs than the same area of notes.
+const HOLE_WEIGHT = 16
+
 const containsRect = (a, b) => b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h
 
 // The free rectangles once `rect` is taken: each one it cuts splits into up to 4 maximal pieces, then pieces
@@ -436,12 +450,43 @@ const addCorner = (steps, x, y) => {
 
 const stepsArea = (steps) => steps.reduce((area, step, i) => area + (step.x - (steps[i - 1]?.x ?? 0)) * step.y, 0)
 
+// The least height of a note at width `w`: that of the widest measured width up to `w` (text only gets taller
+// on a narrower note). Undefined below its narrowest width.
+const minHeight = (item, w) => item.widths.find((option) => option.w <= w)?.minH
+
+// The size a note gets in the free rectangle `f`: its own, made narrower or shorter (down to its minimum) when the
+// rectangle is too small, or wider or taller to fill the rectangle when what would be left beside it is too thin
+// for any note (`thin`: [width, height]), and the rectangle ends on a note rather than at the edge of the bin
+// (`end`: [right, bottom]). Null when it does not fit.
+const fitSize = (item, f, thin, end) => {
+  let w = Math.min(item.w, f.w - SPACING)
+
+  if (f.x + f.w < end[0] && f.w - SPACING - w < thin[0] && f.w - SPACING <= item.maxW) {
+    w = f.w - SPACING
+  }
+
+  const minH = minHeight(item, w)
+
+  if (minH === undefined || minH + SPACING > f.h) {
+    return null
+  }
+
+  let h = Math.min(Math.max(item.h, minH), f.h - SPACING)
+
+  if (f.y + f.h < end[1] && f.h - SPACING - h < thin[1] && f.h - SPACING <= item.maxH) {
+    h = f.h - SPACING
+  }
+
+  return { w, h }
+}
+
 // Pack `notes` in this order. A note goes into the first layer with room for it; a new layer is opened when
 // none has; a note that still finds no room goes to the top-left corner, over the others, and counts as one
-// more layer. Returns { placed: [{ note, x, y }], layers, envelope, mass }: the layer count, the staircase area
-// and the notes' area weighted by their centre x. Returns null as soon as `giveUp(count, layers, envelope, mass)`
+// more layer. Returns { placed: [{ item, x, y, w, h }], layers, envelope, mass }: the layer count, the staircase
+// area and the notes' area weighted by their centre x. Returns null as soon as `giveUp(count, layers, envelope, mass)`
 // is true after the first `count` notes are placed.
-const pack = (notes, width, height, placement, giveUp) => {
+const pack = (notes, width, height, placement, giveUp, thin) => {
+  const end = [width + SPACING, height + SPACING]
   const layers = []
   const box = { w: 0, h: 0 }
   const placed = []
@@ -454,18 +499,20 @@ const pack = (notes, width, height, placement, giveUp) => {
     layers.push([{ x: SPACING + offset, y: SPACING + offset, w: width - offset, h: height - offset }])
   }
 
-  const findSpot = (layer, w, h) => {
+  const findSpot = (layer, item) => {
     let spot = null
 
     for (const f of layers[layer]) {
-      if (f.w < w || f.h < h) {
+      const size = fitSize(item, f, thin, end)
+
+      if (!size) {
         continue
       }
 
-      const rank = placement(f.x, f.y, w, h, box, width + SPACING, height + SPACING)
+      const rank = placement(f.x, f.y, size.w + SPACING, size.h + SPACING, box, width + SPACING, height + SPACING)
 
       if (!spot || compareKeys(rank, spot.rank) < 0) {
-        spot = { layer, x: f.x, y: f.y, rank }
+        spot = { layer, x: f.x, y: f.y, rank, ...size }
       }
     }
 
@@ -474,25 +521,27 @@ const pack = (notes, width, height, placement, giveUp) => {
 
   addLayer()
 
-  for (const note of notes) {
-    const w = note.w + SPACING
-    const h = note.h + SPACING
+  for (const item of notes) {
     let spot = null
 
     for (let layer = 0; layer < layers.length && !spot; layer++) {
-      spot = findSpot(layer, w, h)
+      spot = findSpot(layer, item)
     }
 
-    if (!spot && layers.length * LAYER_OFFSET + w <= width && layers.length * LAYER_OFFSET + h <= height) {
+    const offset = layers.length * LAYER_OFFSET
+
+    if (!spot && fitSize(item, { x: SPACING, y: SPACING, w: width - offset, h: height - offset }, thin, end)) {
       addLayer()
-      spot = findSpot(layers.length - 1, w, h)
+      spot = findSpot(layers.length - 1, item)
     }
 
     if (!spot) {
-      spot = { layer: 0, x: SPACING, y: SPACING }
+      spot = { layer: 0, x: SPACING, y: SPACING, w: item.w, h: item.h }
       stacked++
     }
 
+    const w = spot.w + SPACING
+    const h = spot.h + SPACING
     layers[spot.layer] = splitFree(layers[spot.layer], { x: spot.x, y: spot.y, w, h })
 
     if (spot.layer === 0) {
@@ -500,9 +549,9 @@ const pack = (notes, width, height, placement, giveUp) => {
       box.h = Math.max(box.h, spot.y + h)
     }
 
-    placed.push({ note, x: spot.x, y: spot.y })
+    placed.push({ item, x: spot.x, y: spot.y, w: spot.w, h: spot.h })
     steps = addCorner(steps, spot.x + w, spot.y + h)
-    mass += w * h * (spot.x + note.w / 2)
+    mass += w * h * (spot.x + spot.w / 2)
 
     if (giveUp(placed.length, layers.length + stacked, stepsArea(steps), mass)) {
       return null
@@ -512,11 +561,11 @@ const pack = (notes, width, height, placement, giveUp) => {
   return { placed, layers: layers.length + stacked, envelope: stepsArea(steps), mass }
 }
 
-// The areas sort packs into: every width share with every height cut, as long as the area still holds the
-// widest and the tallest note. The full area always comes first.
+// The areas sort packs into: every width share with every height cut, as long as the area still holds every
+// note at its smallest. The full area always comes first.
 const sortAreas = (notes, width, height) => {
-  const widest = Math.max(...notes.map((note) => note.w))
-  const tallest = Math.max(...notes.map((note) => note.h))
+  const widest = Math.max(...notes.map((item) => item.widths.at(-1).w))
+  const tallest = Math.max(...notes.map((item) => item.widths[0].minH))
   const areas = []
 
   for (const cut of SORT_HEIGHT_CUTS) {
@@ -547,13 +596,106 @@ const sortOrders = (notes, tries) => {
   const seen = new Set()
 
   return orders.filter((order) => {
-    const sizes = order.map((note) => `${note.w}x${note.h}`).join()
+    const sizes = order.map((item) => item.shape).join()
     return !seen.has(sizes) && seen.add(sizes)
   })
 }
 
+// Grow notes over the holes around them. A note grows (up to its maxW / maxH) on one side when that closes the
+// gap there: to the next note, to the top or left margin, or to the edge of the staircase up-left of all the
+// notes. So a hole is filled, not just narrowed. Growing inside the staircase never changes it.
+const fillHoles = (placed) => {
+  // Each axis: [position, size, cross position, cross size, the most a note may grow to].
+  const axes = [
+    ['x', 'w', 'y', 'h', 'maxW'],
+    ['y', 'h', 'x', 'w', 'maxH'],
+  ]
+
+  // The other notes that face `p` along an axis: they share some of its cross range, gaps included.
+  const facing = (p, [, , y, h]) =>
+    placed.filter((q) => q !== p && q[y] < p[y] + p[h] + SPACING && q[y] + q[h] + SPACING > p[y])
+
+  // Grow `p` towards the end of the axis, to the first note in its way, within the staircase.
+  const growForward = (p, [x, w, y, h, max]) => {
+    let end = -Infinity
+
+    for (const q of placed) {
+      if (q[y] + q[h] >= p[y] + p[h]) {
+        end = Math.max(end, q[x] + q[w] + SPACING)
+      }
+    }
+
+    for (const q of facing(p, [x, w, y, h])) {
+      if (q[x] >= p[x] + p[w] + SPACING) {
+        end = Math.min(end, q[x])
+      }
+    }
+
+    const size = end - SPACING - p[x]
+
+    if (size > p[w] && size <= p.item[max]) {
+      p[w] = size
+      return true
+    }
+
+    return false
+  }
+
+  // Grow `p` back towards the margin, to the first note in its way.
+  const growBack = (p, [x, w, y, h, max]) => {
+    let start = SPACING
+
+    for (const q of facing(p, [x, w, y, h])) {
+      if (q[x] + q[w] + SPACING <= p[x]) {
+        start = Math.max(start, q[x] + q[w] + SPACING)
+      }
+    }
+
+    const size = p[x] + p[w] - start
+
+    if (size > p[w] && size <= p.item[max]) {
+      p[x] = start
+      p[w] = size
+      return true
+    }
+
+    return false
+  }
+
+  let grown = true
+
+  while (grown) {
+    grown = false
+
+    for (const p of placed) {
+      for (const axis of axes) {
+        grown = growForward(p, axis) || growBack(p, axis) || grown
+      }
+    }
+  }
+}
+
+// The area of the holes left once the notes have grown over the ones they can fill: the staircase less the notes
+// (with their gaps) and the top and left margins.
+const holesLeft = (layout) => {
+  fillHoles(layout.placed)
+
+  let right = 0
+  let bottom = 0
+  let notes = 0
+
+  for (const { x, y, w, h } of layout.placed) {
+    right = Math.max(right, x + w + SPACING)
+    bottom = Math.max(bottom, y + h + SPACING)
+    notes += (w + SPACING) * (h + SPACING)
+  }
+
+  return layout.envelope - notes - SPACING * (right + bottom - SPACING)
+}
+
 // Try every placement rule with every order in every area, and keep the layout with the fewest layers, then
-// the lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left.
+// the lowest cost: the envelope (holes up-left of the notes) plus LEFT_PULL times the pull to the left, plus
+// HOLE_WEIGHT times the holes that resizing the notes cannot fill. The notes come back resized to fill the others.
 const layoutNotes = (notes, width, height) => {
   const areas = sortAreas(notes, width, height)
   const packsPerOrder = areas.length * PLACEMENTS.length
@@ -565,12 +707,19 @@ const layoutNotes = (notes, width, height) => {
   // layer, any layout that can still beat it has one too, where no notes overlap, so its envelope holds at least
   // all their area), and every note left adds at least its weight at the leftmost possible x. So a layout is
   // dropped once this lower bound reaches the best cost: the result is the same, with much less packing.
-  const totalArea = notes.reduce((sum, note) => sum + (note.w + SPACING) * (note.h + SPACING), 0)
+  // At its smallest, a note takes `leastArea` and weighs `leastMass` at the left margin.
+  const smallest = (item, measure) => Math.min(...item.widths.map(({ w, minH }) => measure(w, minH)))
+  const leastArea = (item) => smallest(item, (w, h) => (w + SPACING) * (h + SPACING))
+  const leastMass = (item) => smallest(item, (w, h) => (w + SPACING) * (h + SPACING) * (SPACING + w / 2))
+  const totalArea = notes.reduce((sum, item) => sum + leastArea(item), 0)
+
+  // Space left beside a note is too thin for any note below the narrowest width or least height plus the gap.
+  const thin = [
+    Math.min(...notes.map((item) => item.widths.at(-1).w)) + SPACING,
+    Math.min(...notes.map((item) => item.widths[0].minH)) + SPACING,
+  ]
   const leastMassLeft = orders.map((order) =>
-    order.reduceRight(
-      (least, note) => [least[0] + (note.w + SPACING) * (note.h + SPACING) * (SPACING + note.w / 2), ...least],
-      [0],
-    ),
+    order.reduceRight((least, item) => [least[0] + leastMass(item), ...least], [0]),
   )
 
   let best = null
@@ -587,11 +736,20 @@ const layoutNotes = (notes, width, height) => {
       }
 
       for (const placement of PLACEMENTS) {
-        const layout = pack(order, area.width, area.height, placement, giveUp)
+        const layout = pack(order, area.width, area.height, placement, giveUp, thin)
 
-        if (layout) {
-          // Not given up: fewer layers than the best, or the same and a lower cost.
-          best = { ...layout, cost: cost(layout.envelope, layout.mass) }
+        if (!layout) {
+          continue
+        }
+
+        let total = cost(layout.envelope, layout.mass)
+
+        if (layout.layers === 1) {
+          total += HOLE_WEIGHT * holesLeft(layout)
+        }
+
+        if (!best || layout.layers < best.layers || total < best.cost) {
+          best = { ...layout, cost: total }
         }
       }
     }
@@ -600,7 +758,83 @@ const layoutNotes = (notes, width, height) => {
   return best.placed
 }
 
-// Pack the current workspace's notes into the top-left corner of the screen, leaning left, with few holes.
+// Blank space at either end of a note: whitespace, line breaks and empty lines (elements with no text and no
+// image or other media).
+const BLANK_TEXT = /^[\s\u00a0\u200b]*$/
+const MEDIA = 'img,video,audio,iframe,canvas,svg,hr,input'
+
+const isBlank = (node) =>
+  node.nodeName === 'BR' ||
+  node.nodeType === Node.COMMENT_NODE ||
+  (node.nodeType === Node.TEXT_NODE && BLANK_TEXT.test(node.data)) ||
+  (node.nodeType === Node.ELEMENT_NODE &&
+    BLANK_TEXT.test(node.textContent) &&
+    !node.matches(MEDIA) &&
+    !node.querySelector(MEDIA))
+
+// Remove the blank space at one end of `parent` ('firstChild' or 'lastChild'), down into the element at that end.
+const trimEnd = (parent, end) => {
+  while (parent[end] && isBlank(parent[end])) {
+    parent[end].remove()
+  }
+
+  const node = parent[end]
+
+  if (node?.nodeType === Node.TEXT_NODE) {
+    node.data = end === 'firstChild' ? node.data.replace(/^[\s\u00a0]+/, '') : node.data.replace(/[\s\u00a0]+$/, '')
+  } else if (node?.nodeType === Node.ELEMENT_NODE && !node.matches(MEDIA)) {
+    trimEnd(node, end)
+  }
+}
+
+// A note's text without blank space at its start and end.
+const trimMessage = (msg) => {
+  const box = document.createElement('div')
+  box.innerHTML = msg
+  trimEnd(box, 'firstChild')
+  trimEnd(box, 'lastChild')
+  return box.innerHTML
+}
+
+// The sizes sort may give a note, around the size the user gave it (`baseW` x `baseH`, kept while sort has
+// resized it). `widths` lists its own width and the narrower ones, widest first, each with its least height:
+// the one that shows all its text without a scrollbar, measured in `probe`, a hidden copy of the note's editor.
+// A width that would need a scrollbar is left out; at its own width a note that already scrolls keeps its height.
+const noteSizes = (note, probe) => {
+  const w = note.baseW ?? note.w
+  const h = note.baseH ?? note.h
+  const leastW = Math.min(w, Math.max(MIN_W, Math.ceil(w * (1 - SIZE_FLEX))))
+  const leastH = Math.min(h, Math.max(MIN_H, Math.ceil(h * (1 - SIZE_FLEX))))
+  const maxW = Math.max(w, Math.floor(w * (1 + SIZE_FLEX)))
+  const maxH = Math.max(h, Math.floor(h * (1 + SIZE_FLEX)))
+  const editor = probe.querySelector('.note-editor')
+  const widths = []
+
+  editor.innerHTML = note.msg
+  noter.handleHashtag(probe)
+
+  for (const share of WIDTH_STEPS) {
+    const width = Math.max(leastW, Math.round(w * share))
+
+    if (widths.some((option) => option.w === width)) {
+      continue
+    }
+
+    editor.style.width = `${width}px`
+    const content = Math.max(leastH, editor.offsetHeight + CONTROLS_H)
+
+    if (width === w) {
+      widths.push({ w: width, minH: Math.min(h, content) })
+    } else if (content <= maxH && editor.scrollWidth <= editor.clientWidth) {
+      widths.push({ w: width, minH: content })
+    }
+  }
+
+  return { note, w, h, maxW, maxH, widths, shape: `${w}x${h}:${widths.map((o) => `${o.w}/${o.minH}`)}` }
+}
+
+// Pack the current workspace's notes into the top-left corner of the screen, leaning left, with no holes left
+// that resizing them a little can fill. Blank space at the start and end of each note is trimmed first.
 noter.sort = (screenWidth, screenHeight) => {
   const workspace = currentWorkspace()
   const notes = noter.notes.filter((note) => note.workspace === workspace)
@@ -612,18 +846,41 @@ noter.sort = (screenWidth, screenHeight) => {
   screenWidth ||= holder.w_w - 50
   screenHeight ||= holder.w_h
 
+  const probe = noter.createElement({ id: 'probe', msg: '', w: MIN_W, h: MIN_H })
+  probe.style.visibility = 'hidden'
+  probe.querySelector('.note-editor').style.height = 'auto'
+  window.note_box.appendChild(probe)
+
+  const items = notes.map((note) => {
+    note.msg = trimMessage(note.msg)
+    return noteSizes(note, probe)
+  })
+
+  probe.remove()
+
   const now = Date.now()
 
-  for (const { note, x, y } of layoutNotes(notes, screenWidth, screenHeight)) {
+  for (const { item, x, y, w, h } of layoutNotes(items, screenWidth, screenHeight)) {
+    const { note } = item
     note.x = x
     note.y = y
+    note.w = w
+    note.h = h
     note.updatedAt = now
+
+    if (w === item.w && h === item.h) {
+      delete note.baseW
+      delete note.baseH
+    } else {
+      note.baseW = item.w
+      note.baseH = item.h
+    }
   }
 
   noter.render()
   noter.save()
 
-  logger.debug('noter: Sorted notes using MaxRects packing, pulled left')
+  logger.debug('noter: Sorted notes using MaxRects packing, pulled left, resized to fill the holes')
 }
 
 /**
@@ -708,6 +965,9 @@ const bootDrag = () => {
         note.w = dom.offsetWidth
         note.h = dom.offsetHeight
         note.updatedAt = Date.now()
+        // The user's own size now: sort resizes around it.
+        delete note.baseW
+        delete note.baseH
       }
 
       state.resize = false

@@ -336,15 +336,17 @@ describe('sort layout', () => {
     expect(trappedSpace(sorted)).toEqual({ waste: 0, holes: 0 })
   })
 
-  it('leans left: the basic 6 notes stay in the left 40% of the screen', async () => {
-    // Packing for the fewest holes alone put them in a 1500px wide strip across the top.
+  it('leans left: the basic 6 notes stay in the left 45% of the screen', async () => {
+    // Packing for the fewest holes alone put them in a 1500px wide strip across the top. Without resizing they
+    // fit 620px wide and 750px high, with a small hole; resized, 670px wide and 570px high, with none.
     const { sorted } = await sortSizes(SIZES)
 
-    expect(Math.max(...sorted.map((n) => n.x + n.w))).toBeLessThanOrEqual(620)
+    expect(Math.max(...sorted.map((n) => n.x + n.w))).toBeLessThanOrEqual(670)
   })
 
   it.each([
-    // Packed into the full height only, these left 7.6% trapped space and one hole, and 13.6% and three holes.
+    // Packed into the full height only and without resizing, these left 7.6% trapped space and one hole, and
+    // 13.6% and three holes.
     [
       '5 notes',
       [
@@ -372,8 +374,8 @@ describe('sort layout', () => {
         [370, 230],
         [320, 220],
       ],
-      2,
-      0.05,
+      1,
+      0.02,
     ],
   ])('also tries shorter areas, which leave fewer holes: %s', async (_, sizes, maxHoles, maxWaste) => {
     const { sorted } = await sortSizes(sizes)
@@ -398,12 +400,11 @@ describe('sort layout', () => {
   })
 
   it.each([
-    ['the 6 notes of the basic layout', SIZES, 0, 0.03],
-    ['one big note and many small ones', [[700, 600], ...Array(9).fill([300, 100]), [300, 150], [350, 120]], 0, 0.03],
-    // Not every mix of sizes packs without any hole: one is allowed here.
-    ['mixed sizes', randomSizes(7, 9), 1, 0.03],
-    // The pull to the left trades a few small holes here.
-    ['many small notes', randomSizes(11, 20, { wMax: 360, hMax: 180 }), 2, 0.06],
+    // Without resizing: 1 hole and 3% trapped space for the mixed sizes, 2 holes and 6% for the small notes.
+    ['the 6 notes of the basic layout', SIZES, 0, 0.001],
+    ['one big note and many small ones', [[700, 600], ...Array(9).fill([300, 100]), [300, 150], [350, 120]], 0, 0.001],
+    ['mixed sizes', randomSizes(7, 9), 0, 0.005],
+    ['many small notes', randomSizes(11, 20, { wMax: 360, hMax: 180 }), 0, 0.005],
   ])('leaves (almost) no hole up-left of the notes: %s', async (_, sizes, maxHoles, maxWaste) => {
     const { sorted } = await sortSizes(sizes)
 
@@ -436,7 +437,8 @@ describe('sort layout', () => {
       totalWaste += trappedSpace(sorted).waste
     }
 
-    expect(totalWaste / 20).toBeLessThan(0.02)
+    // Measured: 0.02% (1% without resizing).
+    expect(totalWaste / 20).toBeLessThan(0.002)
   })
 
   it.each(Object.keys(SIZE_KINDS))(
@@ -456,9 +458,9 @@ describe('sort layout', () => {
         holes += trapped.holes
       }
 
-      // Measured: 0.45% to 1.8% trapped space and up to 0.25 holes per workspace, depending on the kind.
-      expect(waste / 8).toBeLessThan(0.025)
-      expect(holes / 8).toBeLessThanOrEqual(0.375)
+      // Measured: up to 0.09% trapped space (0.45% to 1.8% without resizing) and no hole.
+      expect(waste / 8).toBeLessThan(0.002)
+      expect(holes).toBe(0)
     },
   )
 
@@ -478,11 +480,11 @@ describe('sort layout', () => {
       perfect += trapped.waste === 0
     }
 
-    // Measured: 14 of 20 packed with no trapped space at all, 0.72% on average, 0.25 holes. The pull to the left
-    // may prefer a layout with a few holes to the exact tiling.
-    expect(perfect).toBeGreaterThanOrEqual(12)
-    expect(waste / 20).toBeLessThan(0.015)
-    expect(holes / 20).toBeLessThanOrEqual(0.35)
+    // Measured: 19 of 20 packed with no trapped space at all, 0.01% on average, no hole (without resizing: 14 of
+    // 20, 0.72%, 0.25 holes).
+    expect(perfect).toBeGreaterThanOrEqual(18)
+    expect(waste / 20).toBeLessThan(0.001)
+    expect(holes).toBe(0)
   })
 
   it('packs into the dragged area without holes', async () => {
@@ -533,13 +535,138 @@ describe('sort layout', () => {
     expect(app.storedNotes().map(({ x, y }) => ({ x, y }))).toEqual(first.map(({ x, y }) => ({ x, y })))
   })
 
-  it('sorting again keeps the same layout', async () => {
+  it('sorting again keeps the same layout and sizes: resizing does not add up', async () => {
     const { app, sorted } = await sortSizes(randomSizes(3, 10))
 
     await app.advance(200)
     await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
-    expect(app.storedNotes().map(({ x, y }) => ({ x, y }))).toEqual(sorted.map(({ x, y }) => ({ x, y })))
+    const layout = (notes) => notes.map(({ x, y, w, h, baseW, baseH }) => ({ x, y, w, h, baseW, baseH }))
+    expect(layout(app.storedNotes())).toEqual(layout(sorted))
+  })
+})
+
+describe('sort resizing', () => {
+  it('resizes notes by at most 20% of the size the user gave them, and keeps that size', async () => {
+    const sizes = [...randomSizes(11, 10, { wMax: 450, hMax: 250 }), ...randomSizes(4, 2, { wMax: 700, hMax: 500 })]
+    const { sorted } = await sortSizes(sizes)
+
+    expectPacked(sorted, 1550, 900)
+    let resized = 0
+
+    for (const [i, n] of sorted.entries()) {
+      const [w, h] = sizes[i]
+      expect(n.w, `note ${i} width`).toBeGreaterThanOrEqual(Math.max(300, w * 0.8))
+      expect(n.w, `note ${i} width`).toBeLessThanOrEqual(w * 1.2)
+      expect(n.h, `note ${i} height`).toBeGreaterThanOrEqual(Math.max(100, h * 0.8))
+      expect(n.h, `note ${i} height`).toBeLessThanOrEqual(h * 1.2)
+
+      if (n.w !== w || n.h !== h) {
+        expect(n).toMatchObject({ baseW: w, baseH: h })
+        resized++
+      } else {
+        expect(n).not.toHaveProperty('baseW')
+      }
+    }
+
+    expect(resized).toBeGreaterThan(0)
+  })
+
+  it('a resized note keeps its size range from the size the user gave it', async () => {
+    // Sorted before into 340x120: the range is still 20% around 300x100, so the note can grow to 360 but not 408.
+    const note = makeNote({ w: 340, h: 120, baseW: 300, baseH: 100 })
+    const app = await boot([note])
+
+    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mouseup', null)
+
+    // Alone, it has no hole to fill: it gets back its own size.
+    const [sorted] = app.storedNotes()
+    expect(sorted).toMatchObject({ x: 10, y: 10, w: 300, h: 100 })
+    expect(sorted).not.toHaveProperty('baseW')
+  })
+
+  it('never makes a note so small that its text needs a scrollbar', async () => {
+    // jsdom has no layout: the editor's height, measured with `height: auto`, is 20px per line of 10px wide
+    // characters, plus its 10px padding top and bottom (the editor is 20px narrower than the note inside).
+    const descriptor = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')
+    const textHeight = (length, width) => Math.ceil((length * 10) / (width - 20)) * 20 + 20
+    Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get() {
+        if (this.classList.contains('note-editor') && this.style.height === 'auto') {
+          return Math.max(80, textHeight(this.textContent.length, parseFloat(this.style.width)))
+        }
+        return 0
+      },
+    })
+
+    try {
+      // Notes whose text fills 70% to 100% of them: those that are full cannot get narrower or shorter.
+      const sizes = randomSizes(21, 14, { wMax: 450, hMax: 300 })
+      const notes = sizes.map(([w, h], i) => {
+        const lines = Math.max(1, Math.floor((((h - 40) / 20) * (7 + (i % 4))) / 10))
+        const msg = 'x'.repeat(Math.floor(((w - 20) / 10) * lines))
+        return makeNote({ w, h, msg, x: (97 * i) % 1200, y: (61 * i) % 500 })
+      })
+      const app = await boot(notes)
+      await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+      await app.mouse('mouseup', null)
+
+      const sorted = app.storedNotes()
+      expectPacked(sorted, 1550, 900)
+
+      for (const n of sorted) {
+        expect(n.h - 20, `${n.w}x${n.h}`).toBeGreaterThanOrEqual(textHeight(n.msg.length, n.w))
+      }
+
+      expect(sorted.some((n) => n.w < n.baseW || n.h < n.baseH)).toBe(true)
+    } finally {
+      Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', descriptor)
+    }
+  })
+
+  it('trims blank space at the start and end of each note before sorting', async () => {
+    const notes = [
+      makeNote({ msg: '<div><br></div>\u00a0 hello <b>world </b> <br><div><br></div><div> </div>' }),
+      makeNote({ msg: '<br><img src="a.png"><br><br>' }),
+      makeNote({ msg: 'line one<div>line two</div><div><br></div>' }),
+      makeNote({ msg: 'unchanged<div>two</div>' }),
+      makeNote({ msg: '' }),
+    ]
+    const app = await boot(notes)
+
+    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mouseup', null)
+
+    expect(app.storedNotes().map((n) => n.msg)).toEqual([
+      'hello <b>world</b>',
+      '<img src="a.png">',
+      'line one<div>line two</div>',
+      'unchanged<div>two</div>',
+      '',
+    ])
+    expect(app.noteEl(notes[0].id).querySelector('.note-editor').innerHTML).toBe('hello <b>world</b>')
+  })
+
+  it('a note that already needs a scrollbar keeps at least its height', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get() {
+        return this.classList.contains('note-editor') && this.style.height === 'auto' ? 500 : 0
+      },
+    })
+
+    try {
+      const { sorted } = await sortSizes([[400, 200]])
+
+      // Its text needs 520px: it may grow, but never gets shorter or narrower.
+      expect(sorted[0].h).toBeGreaterThanOrEqual(200)
+      expect(sorted[0].w).toBeGreaterThanOrEqual(400)
+    } finally {
+      Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', descriptor)
+    }
   })
 })

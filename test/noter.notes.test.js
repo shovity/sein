@@ -149,7 +149,8 @@ describe('note lifecycle', () => {
   })
 
   it('resize from the bottom-right corner saves the new size', async () => {
-    const note = makeNote({ x: 100, y: 100, w: 300, h: 100 })
+    // baseW / baseH: the size the user gave the note, kept by sort while it has resized it.
+    const note = makeNote({ x: 100, y: 100, w: 300, h: 100, baseW: 320, baseH: 110 })
     const app = await boot([note])
     await app.advance(1000)
     // jsdom has no layout: give the note the size the browser would report after the user resized it.
@@ -160,6 +161,9 @@ describe('note lifecycle', () => {
     await app.mouse('mouseup', null, { clientX: 515, clientY: 275 })
 
     expect(stored(app, note.id)).toMatchObject({ w: 420, h: 180, updatedAt: Date.now() })
+    // The new size is the user's own: sort resizes around it from now on.
+    expect(stored(app, note.id)).not.toHaveProperty('baseW')
+    expect(stored(app, note.id)).not.toHaveProperty('baseH')
   })
 
   it('mouseup after a click away from the corner does not resize', async () => {
