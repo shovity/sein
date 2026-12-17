@@ -548,7 +548,7 @@ describe('sort layout', () => {
 })
 
 describe('sort resizing', () => {
-  it('resizes notes by at most 20% of the size the user gave them, and keeps that size', async () => {
+  it('resizes notes by at most 20% of their width and 30% of their height, and keeps their own size', async () => {
     const sizes = [...randomSizes(11, 10, { wMax: 450, hMax: 250 }), ...randomSizes(4, 2, { wMax: 700, hMax: 500 })]
     const { sorted } = await sortSizes(sizes)
 
@@ -559,8 +559,8 @@ describe('sort resizing', () => {
       const [w, h] = sizes[i]
       expect(n.w, `note ${i} width`).toBeGreaterThanOrEqual(Math.max(300, w * 0.8))
       expect(n.w, `note ${i} width`).toBeLessThanOrEqual(w * 1.2)
-      expect(n.h, `note ${i} height`).toBeGreaterThanOrEqual(Math.max(100, h * 0.8))
-      expect(n.h, `note ${i} height`).toBeLessThanOrEqual(h * 1.2)
+      expect(n.h, `note ${i} height`).toBeGreaterThanOrEqual(Math.max(100, h * 0.7))
+      expect(n.h, `note ${i} height`).toBeLessThanOrEqual(h * 1.3)
 
       if (n.w !== w || n.h !== h) {
         expect(n).toMatchObject({ baseW: w, baseH: h })
@@ -574,7 +574,7 @@ describe('sort resizing', () => {
   })
 
   it('a resized note keeps its size range from the size the user gave it', async () => {
-    // Sorted before into 340x120: the range is still 20% around 300x100, so the note can grow to 360 but not 408.
+    // Sorted before into 340x120: the range is still around 300x100, so the note can grow to 360 wide, not 408.
     const note = makeNote({ w: 340, h: 120, baseW: 300, baseH: 100 })
     const app = await boot([note])
 
@@ -604,7 +604,7 @@ describe('sort resizing', () => {
 
     try {
       // Notes whose text fills 70% to 100% of them: those that are full cannot get narrower or shorter.
-      const sizes = randomSizes(21, 14, { wMax: 450, hMax: 300 })
+      const sizes = randomSizes(22, 14, { wMax: 450, hMax: 300 })
       const notes = sizes.map(([w, h], i) => {
         const lines = Math.max(1, Math.floor((((h - 40) / 20) * (7 + (i % 4))) / 10))
         const msg = 'x'.repeat(Math.floor(((w - 20) / 10) * lines))
@@ -621,7 +621,8 @@ describe('sort resizing', () => {
         expect(n.h - 20, `${n.w}x${n.h}`).toBeGreaterThanOrEqual(textHeight(n.msg.length, n.w))
       }
 
-      expect(sorted.some((n) => n.w < n.baseW || n.h < n.baseH)).toBe(true)
+      // Some note got narrower: its text then needs more lines, so it got at least that much taller.
+      expect(sorted.some((n) => n.w < n.baseW)).toBe(true)
     } finally {
       Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', descriptor)
     }
