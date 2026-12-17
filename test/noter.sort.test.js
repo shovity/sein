@@ -650,21 +650,25 @@ describe('sort resizing', () => {
     expect(app.noteEl(notes[0].id).querySelector('.note-editor').innerHTML).toBe('hello <b>world</b>')
   })
 
-  it('a note that already needs a scrollbar keeps at least its height', async () => {
+  it.each([
+    // Its text needs 500px: the note gets just tall enough (plus the 20px top bar), and that is its own height.
+    ['grows to show all its text', 500, 520],
+    // Never taller than the screen (900px less the margins): its text still scrolls.
+    ['grows no taller than the screen', 2000, 880],
+  ])('a note whose text needs a scrollbar first %s', async (_, textHeight, height) => {
     const descriptor = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')
     Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
       configurable: true,
       get() {
-        return this.classList.contains('note-editor') && this.style.height === 'auto' ? 500 : 0
+        return this.classList.contains('note-editor') && this.style.height === 'auto' ? textHeight : 0
       },
     })
 
     try {
       const { sorted } = await sortSizes([[400, 200]])
 
-      // Its text needs 520px: it may grow, but never gets shorter or narrower.
-      expect(sorted[0].h).toBeGreaterThanOrEqual(200)
-      expect(sorted[0].w).toBeGreaterThanOrEqual(400)
+      expect(sorted[0]).toMatchObject({ x: 10, y: 10, w: 400, h: height })
+      expect(sorted[0]).not.toHaveProperty('baseH')
     } finally {
       Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', descriptor)
     }

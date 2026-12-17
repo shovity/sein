@@ -797,21 +797,28 @@ const trimMessage = (msg) => {
 }
 
 // The sizes sort may give a note, around the size the user gave it (`baseW` x `baseH`, kept while sort has
-// resized it). `widths` lists its own width and the narrower ones, widest first, each with its least height:
-// the one that shows all its text without a scrollbar, measured in `probe`, a hidden copy of the note's editor.
-// A width that would need a scrollbar is left out; at its own width a note that already scrolls keeps its height.
-const noteSizes = (note, probe) => {
+// resized it). A note whose text needs a scrollbar first gets just tall enough to show it all (up to `tallest`):
+// that is its own height from then on. `widths` lists its own width and the narrower ones, widest first, each
+// with its least height, the one that shows all its text without a scrollbar, measured in `editor` (the note's
+// editor, or a hidden copy of it) at `height: auto`. A width that would need a scrollbar is left out.
+const noteSizes = (note, editor, tallest) => {
   const w = note.baseW ?? note.w
-  const h = note.baseH ?? note.h
+  let h = note.baseH ?? note.h
+
+  editor.style.height = 'auto'
+
+  const textHeight = (width) => {
+    editor.style.width = `${width}px`
+    return editor.offsetHeight + CONTROLS_H
+  }
+
+  h = Math.max(h, Math.min(textHeight(w), tallest))
+
   const leastW = Math.min(w, Math.max(MIN_W, Math.ceil(w * (1 - SIZE_FLEX))))
   const leastH = Math.min(h, Math.max(MIN_H, Math.ceil(h * (1 - SIZE_FLEX))))
   const maxW = Math.max(w, Math.floor(w * (1 + SIZE_FLEX)))
   const maxH = Math.max(h, Math.floor(h * (1 + SIZE_FLEX)))
-  const editor = probe.querySelector('.note-editor')
   const widths = []
-
-  editor.innerHTML = note.msg
-  noter.handleHashtag(probe)
 
   for (const share of WIDTH_STEPS) {
     const width = Math.max(leastW, Math.round(w * share))
@@ -820,10 +827,10 @@ const noteSizes = (note, probe) => {
       continue
     }
 
-    editor.style.width = `${width}px`
-    const content = Math.max(leastH, editor.offsetHeight + CONTROLS_H)
+    const content = Math.max(leastH, textHeight(width))
 
     if (width === w) {
+      // Taller than `tallest`, the text still scrolls: the note keeps at least its height.
       widths.push({ w: width, minH: Math.min(h, content) })
     } else if (content <= maxH && editor.scrollWidth <= editor.clientWidth) {
       widths.push({ w: width, minH: content })
@@ -834,7 +841,8 @@ const noteSizes = (note, probe) => {
 }
 
 // Pack the current workspace's notes into the top-left corner of the screen, leaning left, with no holes left
-// that resizing them a little can fill. Blank space at the start and end of each note is trimmed first.
+// that resizing them a little can fill. First, blank space at the start and end of each note is trimmed, and a
+// note whose text needs a scrollbar gets just tall enough to show it all.
 noter.sort = (screenWidth, screenHeight) => {
   const workspace = currentWorkspace()
   const notes = noter.notes.filter((note) => note.workspace === workspace)
@@ -846,14 +854,30 @@ noter.sort = (screenWidth, screenHeight) => {
   screenWidth ||= holder.w_w - 50
   screenHeight ||= holder.w_h
 
+  // The text is measured in the notes' own editors, where images are already loaded: render() rebuilds them
+  // after sort. A note not on the page is measured in a hidden copy.
   const probe = noter.createElement({ id: 'probe', msg: '', w: MIN_W, h: MIN_H })
   probe.style.visibility = 'hidden'
-  probe.querySelector('.note-editor').style.height = 'auto'
   window.note_box.appendChild(probe)
 
   const items = notes.map((note) => {
-    note.msg = trimMessage(note.msg)
-    return noteSizes(note, probe)
+    const msg = trimMessage(note.msg)
+    let editor = noteElement(note.id)?.querySelector('.note-editor')
+
+    if (editor && msg !== note.msg) {
+      trimEnd(editor, 'firstChild')
+      trimEnd(editor, 'lastChild')
+    }
+
+    note.msg = msg
+
+    if (!editor) {
+      editor = probe.querySelector('.note-editor')
+      editor.innerHTML = msg
+      noter.handleHashtag(probe)
+    }
+
+    return noteSizes(note, editor, holder.w_h - 2 * SPACING)
   })
 
   probe.remove()
