@@ -797,7 +797,7 @@ const trimMessage = (msg) => {
 }
 
 // The sizes sort may give a note, around the size the user gave it (`baseW` x `baseH`, kept while sort has
-// resized it). A note whose text needs a scrollbar first gets just tall enough to show it all (up to `tallest`):
+// resized it). First the note gets just tall enough to show all its text, taller or shorter (up to `tallest`):
 // that is its own height from then on. `widths` lists its own width and the narrower ones, widest first, each
 // with its least height, the one that shows all its text without a scrollbar, measured in `editor` (the note's
 // editor, or a hidden copy of it) at `height: auto`. A width that would need a scrollbar is left out.
@@ -812,7 +812,12 @@ const noteSizes = (note, editor, tallest) => {
     return editor.offsetHeight + CONTROLS_H
   }
 
-  h = Math.max(h, Math.min(textHeight(w), tallest))
+  const fit = textHeight(w)
+
+  // An editor with no layout (not displayed) measures 0: the note keeps its height.
+  if (fit > CONTROLS_H) {
+    h = Math.max(MIN_H, Math.min(fit, tallest))
+  }
 
   const leastW = Math.min(w, Math.max(MIN_W, Math.ceil(w * (1 - SIZE_FLEX))))
   const leastH = Math.min(h, Math.max(MIN_H, Math.ceil(h * (1 - SIZE_FLEX))))
@@ -841,8 +846,8 @@ const noteSizes = (note, editor, tallest) => {
 }
 
 // Pack the current workspace's notes into the top-left corner of the screen, leaning left, with no holes left
-// that resizing them a little can fill. First, blank space at the start and end of each note is trimmed, and a
-// note whose text needs a scrollbar gets just tall enough to show it all.
+// that resizing them a little can fill. First, blank space at the start and end of each note is trimmed, and each
+// note gets just tall enough to show all its text, without a scrollbar or blank space below it.
 noter.sort = (screenWidth, screenHeight) => {
   const workspace = currentWorkspace()
   const notes = noter.notes.filter((note) => note.workspace === workspace)

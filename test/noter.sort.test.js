@@ -653,9 +653,11 @@ describe('sort resizing', () => {
   it.each([
     // Its text needs 500px: the note gets just tall enough (plus the 20px top bar), and that is its own height.
     ['grows to show all its text', 500, 520],
+    // Pulled taller than its text, it shrinks back to fit it.
+    ['shrinks to its text', 150, 170],
     // Never taller than the screen (900px less the margins): its text still scrolls.
     ['grows no taller than the screen', 2000, 880],
-  ])('a note whose text needs a scrollbar first %s', async (_, textHeight, height) => {
+  ])('a note first gets just tall enough for its text: %s', async (_, textHeight, height) => {
     const descriptor = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, 'offsetHeight')
     Object.defineProperty(window.HTMLElement.prototype, 'offsetHeight', {
       configurable: true,
