@@ -22,3 +22,20 @@ afterEach(() => {
     throw new Error(`Unexpected console.error:\n${errors.map((args) => args.join(' ')).join('\n')}`)
   }
 })
+
+// Node provides these natively; polyfill only if the test environment lacks them.
+if (!globalThis.crypto?.subtle) {
+  const { webcrypto } = await import('node:crypto')
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto })
+}
+
+if (typeof Blob.prototype.arrayBuffer !== 'function') {
+  Blob.prototype.arrayBuffer = function () {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsArrayBuffer(this)
+    })
+  }
+}

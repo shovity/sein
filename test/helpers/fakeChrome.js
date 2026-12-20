@@ -21,6 +21,7 @@ export const createFakeChrome = ({
   const data = clone(local)
   const onChanged = createEvent()
   const writes = []
+  const reads = []
 
   const notifyChanged = (changes, namespace) => {
     for (const fn of onChanged.listeners) {
@@ -56,6 +57,15 @@ export const createFakeChrome = ({
         keys = undefined
       }
 
+      const list =
+        keys === undefined || keys === null
+          ? null
+          : typeof keys === 'string'
+          ? [keys]
+          : Array.isArray(keys)
+          ? [...keys]
+          : Object.keys(keys)
+      reads.push({ keys: list })
       const result = pick(keys)
 
       if (cb) {
@@ -64,6 +74,11 @@ export const createFakeChrome = ({
 
       return Promise.resolve(result)
     },
+
+    // Every get call: { keys: null } for get()/get(null), else the requested keys as an array.
+    reads,
+
+    getKeys: () => Promise.resolve(Object.keys(data)),
 
     // Every set/remove call, in order, so tests can assert which keys a save touched.
     writes,

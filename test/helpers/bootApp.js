@@ -225,6 +225,7 @@ export const bootApp = async ({
   rawLocalStorage = {},
   chromeLocal = {},
   media,
+  images,
   topSites,
   bookmarkTree,
   fetch: fetchOptions,
@@ -259,10 +260,19 @@ export const bootApp = async ({
   const chrome = createFakeChrome({ local: chromeLocal, topSites, bookmarkTree })
   const fetch = createFakeFetch(fetchOptions)
 
-  // Seeded only when a test gives media, so the app's own upgrade path runs otherwise.
-  const idb = createFakeIndexedDB(
-    media ? { sein: { media: new Map(Object.entries(media).map(([slot, value]) => [Number(slot), value])) } } : {},
-  )
+  // Seeded only when a test gives media or images, so the app's own upgrade path runs otherwise.
+  // Images live in the version 2 schema, so seeding them makes the database version 2.
+  const seededStores = {}
+
+  if (media) {
+    seededStores.media = new Map(Object.entries(media).map(([slot, value]) => [Number(slot), value]))
+  }
+
+  if (images) {
+    seededStores.images = new Map(Object.entries(images))
+  }
+
+  const idb = createFakeIndexedDB(media || images ? { sein: seededStores } : {}, images ? { sein: 2 } : {})
   const objectUrls = new Map()
   installGlobals(idb, objectUrls)
 
@@ -292,6 +302,11 @@ export const bootApp = async ({
     advance,
 
     // The Map behind the sein/media object store (undefined until the app creates it).
+    // The Map behind the sein/images object store (undefined until it exists).
+    get images() {
+      return idb.stores.sein?.images
+    },
+
     get idb() {
       return idb.stores.sein?.media
     },

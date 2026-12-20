@@ -3,15 +3,16 @@
  * Values are stored by reference (Blobs are not cloned) and every callback fires through queueMicrotask,
  * so the fake timers' flush() drives it.
  *
- * `seed` is `{ [dbName]: { [store]: Map<key, value> } }`; a seeded database counts as version 1.
+ * `seed` is `{ [dbName]: { [store]: Map<key, value> } }`; a seeded database counts as version 1
+ * unless `versions` (`{ [dbName]: number }`) says otherwise.
  */
-export const createFakeIndexedDB = (seed = {}) => {
+export const createFakeIndexedDB = (seed = {}, seedVersions = {}) => {
   const stores = {}
   const versions = {}
 
   for (const [name, dbStores] of Object.entries(seed)) {
     stores[name] = { ...dbStores }
-    versions[name] = 1
+    versions[name] = seedVersions[name] ?? 1
   }
 
   const createTransaction = (dbStores, names) => {
