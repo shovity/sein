@@ -4,6 +4,9 @@ import event from './core/event'
 import util from './core/util'
 import modal from './modal'
 import preload from './core/preload'
+import images from './core/images'
+import { dataUrlToBlob } from './core/dataUrl'
+import { imageRefs, extractImages, serialize, attachImages } from './core/noteHtml'
 
 const TRASH = -1
 const DAY = 864e5
@@ -30,6 +33,9 @@ const noter = {
 
   // id -> updatedAt of each note as last written to (or read from) chrome.storage.local.
   saved: new Map(),
+
+  // hash -> object URL of each note image this tab has read, made once per hash (see core/noteHtml.js).
+  imageUrls: new Map(),
 }
 
 const NOTE_PREFIX = 'note_'
@@ -53,6 +59,56 @@ const syncTarget = () => {
 }
 
 const noteKeys = (local) => Object.keys(local).filter((key) => key.startsWith(NOTE_PREFIX))
+
+// Read the images `notes` reference that this tab has no URL for yet. Never throws: an image it cannot read shows
+// without its `src`.
+noter.ensureImages = async (notes) => {
+  const missing = [...new Set(notes.flatMap((note) => imageRefs(note.msg)))].filter((h) => !noter.imageUrls.has(h))
+
+  if (!missing.length) {
+    return
+  }
+
+  try {
+    for (const [hash, blob] of await images.getMany(missing)) {
+      if (!noter.imageUrls.has(hash)) {
+        noter.imageUrls.set(hash, URL.createObjectURL(blob))
+      }
+    }
+  } catch (error) {
+    logger.error('Note images could not be read', error)
+  }
+}
+
+// Store the inline (`data:`) images of every note and reference them instead (once, for notes from before images were
+// stored apart). Each note is rewritten only after its images are stored, and only if it has not changed meanwhile.
+const migrateImages = async () => {
+  const migrated = []
+
+  for (const { id, msg } of noter.notes.filter((note) => note.msg?.includes('data:'))) {
+    const result = await extractImages(msg)
+    const note = findNote(id)
+
+    if (result.msg !== msg && note?.msg === msg) {
+      note.msg = result.msg
+      touch(note)
+      migrated.push(note)
+    }
+  }
+
+  if (!migrated.length) {
+    return
+  }
+
+  await noter.ensureImages(migrated)
+
+  // The board showed these notes with their inline images: show them from the store, so that edits keep the references.
+  for (const note of migrated) {
+    noteElement(note.id)?.replaceWith(noter.createElement(note))
+  }
+
+  noter.save()
+}
 
 // Build noter.notes from everything in chrome.storage.local (one `note_<id>` key per note). Notes still in the legacy
 // `notes` array are moved to their own keys, the newer of the array's and the key's copy winning; the legacy keys
@@ -84,7 +140,9 @@ noter.load = async (local) => {
   noter.notes = [...byId.values()]
   noter.saved = new Map(noter.notes.map((note) => [String(note.id), note.updatedAt]))
 
-  // Show the notes first: a failing migration write must not leave the board empty.
+  // Show the notes first: a failing migration write must not leave the board empty. Their images come with them.
+  const workspace = currentWorkspace()
+  await noter.ensureImages(noter.notes.filter((note) => note.workspace === workspace))
   noter.render()
   util.mark('sein:notes-rendered')
 
@@ -99,6 +157,12 @@ noter.load = async (local) => {
   } catch (error) {
     // The legacy keys stay, so the next boot retries.
     logger.error('Notes migration failed', error)
+  }
+
+  try {
+    await migrateImages()
+  } catch (error) {
+    logger.error('Note images migration failed', error)
   }
 }
 
@@ -242,6 +306,7 @@ noter.createElement = (note) => {
         style="width:${note.w}px;height:${note.h - 20}px"
     >${note.msg}</div>`
 
+  attachImages(dom, noter.imageUrls)
   noter.handleHashtag(dom)
 
   return dom
@@ -350,7 +415,7 @@ noter.handleOnChange = ({ target, key }) => {
 
   const note = findNote(id)
 
-  if (note.msg === target.innerHTML) {
+  if (note.msg === serialize(target)) {
     return
   }
 
@@ -365,10 +430,117 @@ noter.handleOnChange = ({ target, key }) => {
     noter.eqCodeReady = !noter.eqCodeReady
   }
 
-  note.msg = target.innerHTML
+  note.msg = serialize(target)
   touch(note)
 
   noter.save()
+}
+
+// Store an image and give it this tab's URL. Resolves with its hash once it is stored.
+const storeImage = async (blob) => {
+  const hash = await images.put(blob)
+
+  if (!noter.imageUrls.has(hash)) {
+    noter.imageUrls.set(hash, URL.createObjectURL(blob))
+  }
+
+  return hash
+}
+
+const imageElement = (hash) => {
+  const img = document.createElement('img')
+  img.setAttribute('data-img', hash)
+  img.src = noter.imageUrls.get(hash)
+  return img
+}
+
+// Pasted image files: stored first, then inserted where the caret was, then the note is saved.
+const pasteImageFiles = async (editor, files, range) => {
+  const id = editor.getAttribute('note-editor-id')
+  const hashes = []
+
+  for (const file of files) {
+    try {
+      hashes.push(await storeImage(file))
+    } catch (error) {
+      logger.error('Pasted image could not be stored', error)
+    }
+  }
+
+  if (!hashes.length) {
+    return
+  }
+
+  // The note may have been rendered again meanwhile.
+  const target = editor.isConnected ? editor : noteElement(id)?.querySelector('.note-editor')
+
+  if (!target) {
+    const note = findNote(id)
+
+    if (note) {
+      note.msg += hashes.map((hash) => `<img data-img="${hash}">`).join('')
+      touch(note)
+      noter.save()
+    }
+
+    return
+  }
+
+  const fragment = document.createDocumentFragment()
+  const imgs = hashes.map(imageElement)
+  fragment.append(...imgs)
+
+  if (range && target.contains(range.commonAncestorContainer)) {
+    range.deleteContents()
+    range.insertNode(fragment)
+    range.setStartAfter(imgs.at(-1))
+    range.collapse(true)
+
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+  } else {
+    target.appendChild(fragment)
+  }
+
+  noter.handleOnChange({ target })
+}
+
+// Inline images pasted as html: each is stored, then referenced, then the note is saved.
+const storePastedImages = async (editor) => {
+  for (const img of editor.querySelectorAll('img[src^="data:"]')) {
+    try {
+      const hash = await storeImage(dataUrlToBlob(img.getAttribute('src')))
+      img.setAttribute('data-img', hash)
+      img.src = noter.imageUrls.get(hash)
+    } catch (error) {
+      logger.error('Pasted image could not be stored', error)
+    }
+  }
+
+  noter.handleOnChange({ target: editor })
+}
+
+noter.handlePaste = (event) => {
+  const editor = event.target.closest?.('[note-editor-id]')
+
+  if (!editor) {
+    return
+  }
+
+  const files = [...(event.clipboardData?.files || [])].filter((file) => file.type.startsWith('image/'))
+
+  if (files.length) {
+    event.preventDefault()
+
+    const sel = window.getSelection()
+    const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null
+    pasteImageFiles(editor, files, range)
+    return
+  }
+
+  // The pasted content is in the editor only after the paste event's default action.
+  setTimeout(() => storePastedImages(editor))
 }
 
 noter.pull = async () => {
@@ -1203,7 +1375,7 @@ noter.boot = () => {
   })
 
   // 0 -> 1 -> ... -> number_of_workspace - 1 -> trash -> 0
-  event.on('noter_switch_workspace', () => {
+  event.on('noter_switch_workspace', async () => {
     const current = currentWorkspace()
     const workspace = current > storage.config.number_of_workspace - 2 ? TRASH : current + 1
 
@@ -1211,6 +1383,7 @@ noter.boot = () => {
     storage.workspace = workspace
 
     noter.save()
+    await noter.ensureImages(noter.notes.filter((note) => note.workspace === workspace))
     noter.render()
   })
 
@@ -1218,7 +1391,7 @@ noter.boot = () => {
   bootSortButton()
 
   window.note_box.addEventListener('keyup', noter.handleOnChange)
-  window.note_box.addEventListener('paste', noter.handleOnChange)
+  window.note_box.addEventListener('paste', noter.handlePaste)
 
   window.note_box.addEventListener('click', ({ target }) => {
     if (target.tagName === 'IMG') {
