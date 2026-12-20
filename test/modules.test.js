@@ -925,6 +925,73 @@ describe('wallpaper images are fitted to the maximized window', () => {
     await app.waitFor(() => error.mock.calls.length > 0)
 
     expect(app.idb.get(3).image).toBe(original)
-    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('failed')
+  })
+
+  it('a failing slot does not block the next one', async () => {
+    stubImaging()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const bad = imageOf(4000, 2000)
+    const good = imageOf(3000, 2000)
+    const wallpapers = [...DEFAULT_META, { media: true, editbale: true, active: true }, { media: true, editbale: true }]
+    const options = (media, chromeLocal) => ({ chromeLocal, localStorage: { wallpapers: [W0] }, media })
+    const decode = async (blob) => {
+      if (blob === bad) {
+        throw new Error('corrupt image')
+      }
+      return { ...blob.dims, close() {} }
+    }
+    vi.stubGlobal('createImageBitmap', decode)
+
+    const first = await bootApp(
+      options({ 3: { image: bad, video: null }, 4: { image: good, video: null } }, { wallpapers }),
+    )
+    await first.waitFor(() => first.chrome.storage.local.data.wallpapers[3].fit === 'failed')
+
+    expect(first.idb.get(3).image).toBe(bad)
+    expect(first.chrome.storage.local.data.wallpapers[4].fit).toBeUndefined()
+
+    const second = await bootApp(options(Object.fromEntries(first.idb), first.chrome.storage.local.data))
+    await second.waitFor(() => second.chrome.storage.local.data.wallpapers[4].fit === '1920x1040')
+
+    expect(second.idb.get(3).image).toBe(bad)
+    expect(second.idb.get(4).image.type).toBe('image/webp')
+  })
+
+  describe('a slot changed while its image is converted', () => {
+    const run = async (change) => {
+      stubImaging()
+      let release
+      vi.stubGlobal(
+        'createImageBitmap',
+        (blob) => new Promise((resolve) => (release = () => resolve({ ...blob.dims, close() {} }))),
+      )
+      const app = await bootApp(seeded(imageOf(4000, 2000)))
+      await app.waitFor(() => release)
+
+      change(app)
+      release()
+      await app.flush()
+      await app.flush()
+      return app
+    }
+
+    it('keeps a re-uploaded image and its metadata', async () => {
+      const replacement = imageOf(100, 100)
+      const app = await run((app) => app.idb.set(3, { image: replacement, video: null }))
+
+      expect(app.idb.get(3).image).toBe(replacement)
+      expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+    })
+
+    it('does not bring back a cleared slot', async () => {
+      const app = await run((app) => {
+        app.idb.delete(3)
+        app.chrome.storage.local.data.wallpapers[3] = PLACEHOLDER_META
+      })
+
+      expect(app.idb.has(3)).toBe(false)
+      expect(app.chrome.storage.local.data.wallpapers[3]).toEqual(PLACEHOLDER_META)
+    })
   })
 })

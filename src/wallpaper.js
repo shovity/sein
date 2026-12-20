@@ -16,6 +16,8 @@ const DEFAULT_WALLPAPERS = [
 const PLACEHOLDER = { url: 'img/placeholder.png', editbale: true }
 const SLOTS = 12
 const VIDEO_KEY = /^wallpaper_videos_/
+// Marker in a slot's `fit`: the conversion failed, the original image stays.
+const FIT_FAILED = 'failed'
 
 const wallpaper = {}
 
@@ -213,23 +215,46 @@ wallpaper.fitOne = async () => {
     return
   }
 
+  // Set `fit` on the slot's metadata, only while it is still an unconverted user slot (it may have been replaced or
+  // cleared meanwhile). Returns whether it was written.
+  const mark = async (fit, unchanged = () => true) => {
+    const current = (await chrome.storage.local.get('wallpapers')).wallpapers
+
+    if (!current?.[slot]?.media || current[slot].fit || !unchanged()) {
+      return false
+    }
+
+    current[slot] = { ...current[slot], fit }
+    await chrome.storage.local.set({ wallpapers: current })
+    return true
+  }
+
   try {
     const value = await media.get(slot)
 
     if (!value?.image) {
+      // Mark it so that later boots move on to the next slot.
+      logger.error(`Wallpaper slot ${slot} has no image to convert`)
+      return await mark(FIT_FAILED)
+    }
+
+    const image = await fitImage(value.image, size)
+
+    // The user may have replaced or cleared the slot while the image was converted: then drop the result.
+    const latest = await media.get(slot)
+    const stored = (await chrome.storage.local.get('wallpapers')).wallpapers?.[slot]
+
+    if (latest?.image !== value.image || !stored?.media || stored.fit) {
       return
     }
 
-    await media.put(slot, { image: await fitImage(value.image, size), video: value.video ?? null })
-
-    const current = (await chrome.storage.local.get('wallpapers')).wallpapers
-
-    if (current?.[slot]?.media) {
-      current[slot] = { ...current[slot], fit: fitKey(size) }
-      await chrome.storage.local.set({ wallpapers: current })
-    }
+    await media.put(slot, { image, video: value.video ?? null })
+    await mark(fitKey(size))
   } catch (error) {
     logger.error(`Wallpaper slot ${slot} image conversion failed`, error)
+
+    // The original stays; the slot is skipped from now on (`fit` is a marker, not a size).
+    await mark(FIT_FAILED).catch(() => {})
   }
 }
 
