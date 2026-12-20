@@ -20,22 +20,145 @@ const bookmarkTree = (extra = []) => [
   },
 ]
 
+const DEFAULT_META = [
+  { url: 'img/w0.jpg', video: 'video/w0.mp4', active: true },
+  { url: 'img/w1.jpg', video: 'video/w1.mp4' },
+  { url: 'img/w2.jpg', video: 'video/w2.mp4' },
+]
+const PLACEHOLDER_META = { url: 'img/placeholder.png', editbale: true }
+const W0 = { slot: 0, url: 'img/w0.jpg', video: 'video/w0.mp4', active: true }
+
+const bytesOf = (blob) =>
+  new Promise((resolve) => {
+    const reader = new window.FileReader()
+    reader.onload = () => resolve(new window.Uint8Array(reader.result))
+    reader.readAsArrayBuffer(blob)
+  })
+
+// Same way the old app encoded an upload.
+const dataUrlOf = (bytes, type) => `data:${type};base64,${btoa(String.fromCharCode(...bytes))}`
+
+const objectUrlOf = (app, blob) => [...app.objectUrls].find(([, value]) => value === blob)[0]
+
 describe('wallpaper', () => {
   it('first boot seeds wallpapers and shows the active one', async () => {
     const app = await bootApp()
     const data = app.chrome.storage.local.data
 
     expect(data.wallpapers).toHaveLength(12)
-    expect(data.wallpapers.slice(0, 3).map((w) => w.url)).toEqual(['img/w0.jpg', 'img/w1.jpg', 'img/w2.jpg'])
-    expect(data.wallpapers.slice(3)).toEqual(Array(9).fill({ url: 'img/placeholder.png', editbale: true }))
-    expect([data.wallpaper_videos_0, data.wallpaper_videos_1, data.wallpaper_videos_2]).toEqual([
-      'video/w0.mp4',
-      'video/w1.mp4',
-      'video/w2.mp4',
-    ])
-    expect(app.ls('wallpapers')).toEqual([{ url: 'img/w0.jpg', video: 0, active: true }])
+    expect(data.wallpapers.slice(0, 3)).toEqual(DEFAULT_META)
+    expect(data.wallpapers.slice(3)).toEqual(Array(9).fill(PLACEHOLDER_META))
+    expect(Object.keys(data).filter((key) => key.startsWith('wallpaper_videos_'))).toEqual([])
+    expect(app.ls('wallpapers')).toEqual([W0])
     expect(document.querySelector('#wall').style.backgroundImage).toContain('img/w0.jpg')
+    // No timers advanced: the video source is set at once.
     expect(document.querySelector('#wall_video source').getAttribute('src')).toBe('video/w0.mp4')
+    expect(document.querySelector('#wall_video source').getAttribute('type')).toBe('video/mp4')
+  })
+
+  it('boot shows a user slot from IndexedDB', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const video = new window.Blob(['vid'], { type: 'video/webm' })
+    const app = await bootApp({
+      localStorage: { wallpapers: [{ slot: 3, media: true, active: true }] },
+      chromeLocal: { wallpapers: [...DEFAULT_META, { media: true, editbale: true, active: true }] },
+      media: { 3: { image, video } },
+    })
+
+    expect(document.querySelector('#wall').style.backgroundImage).toContain(objectUrlOf(app, image))
+    const source = document.querySelector('#wall_video source')
+    expect(source.getAttribute('src')).toBe(objectUrlOf(app, video))
+    expect(source.getAttribute('type')).toBe('video/webm')
+  })
+
+  it('missing media re-picks another slot', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(Math, 'random').mockReturnValue(0)
+    const app = await bootApp({
+      localStorage: { wallpapers: [{ slot: 3, media: true, active: true }, W0] },
+      chromeLocal: { wallpapers: [...DEFAULT_META, { media: true, editbale: true, active: true }] },
+    })
+
+    expect(document.querySelector('#wall').style.backgroundImage).toContain('img/w0.jpg')
+    expect(app.chrome.storage.local.data.wallpapers[3].active).toBe(false)
+    expect(app.ls('wallpapers')).toEqual([W0])
+    expect(errors).toHaveBeenCalledTimes(1)
+  })
+
+  describe('migration', () => {
+    const image = new window.Uint8Array([137, 80, 78, 71, 1, 2, 3])
+    const video = new window.Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 255])
+
+    const legacyLocal = () => ({
+      wallpapers: [
+        { url: 'img/w0.jpg', video: 0, active: true },
+        { url: 'img/w1.jpg', video: 1 },
+        { url: 'img/w2.jpg', video: 2 },
+        { url: dataUrlOf(image, 'image/png'), video: 3, active: true },
+        ...Array(8).fill(PLACEHOLDER_META),
+      ],
+      wallpaper_videos_0: 'video/w0.mp4',
+      wallpaper_videos_1: 'video/w1.mp4',
+      wallpaper_videos_2: 'video/w2.mp4',
+      wallpaper_videos_3: dataUrlOf(video, 'video/mp4'),
+    })
+
+    const legacyCache = () => [
+      { url: 'img/w0.jpg', video: 0, active: true },
+      { url: dataUrlOf(image, 'image/png'), video: 3, active: true },
+    ]
+
+    it('boot migrates legacy wallpapers', async () => {
+      vi.spyOn(Math, 'random').mockReturnValue(0)
+      const app = await bootApp({ localStorage: { wallpapers: legacyCache() }, chromeLocal: legacyLocal() })
+      const data = app.chrome.storage.local.data
+
+      expect(data.wallpapers[0]).toEqual({ url: 'img/w0.jpg', video: 'video/w0.mp4', active: true })
+      expect(data.wallpapers[1]).toEqual({ url: 'img/w1.jpg', video: 'video/w1.mp4' })
+      expect(data.wallpapers[3]).toEqual({ media: true, editbale: true, active: true })
+      expect(data.wallpapers[4]).toEqual(PLACEHOLDER_META)
+
+      const stored = app.idb.get(3)
+      expect(stored.image.type).toBe('image/png')
+      expect(stored.video.type).toBe('video/mp4')
+      expect(await bytesOf(stored.image)).toEqual(image)
+      expect(await bytesOf(stored.video)).toEqual(video)
+
+      expect(Object.keys(data).filter((key) => key.startsWith('wallpaper_videos_'))).toEqual([])
+      expect(app.ls('wallpapers')).toEqual([W0, { slot: 3, media: true, editbale: true, active: true }])
+      expect(document.querySelector('#wall').style.backgroundImage).toContain('img/w0.jpg')
+    })
+
+    it('migrating again gives the same result', async () => {
+      const app = await bootApp({ localStorage: { wallpapers: legacyCache() }, chromeLocal: legacyLocal() })
+      const first = JSON.stringify(app.chrome.storage.local.data.wallpapers)
+      const again = await bootApp({
+        localStorage: { wallpapers: legacyCache() },
+        chromeLocal: legacyLocal(),
+        media: { 3: app.idb.get(3) },
+      })
+
+      expect(JSON.stringify(again.chrome.storage.local.data.wallpapers)).toBe(first)
+    })
+
+    it('corrupt legacy data URL keeps legacy keys', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const local = legacyLocal()
+      local.wallpapers[3].url = 'data:image/png;base64,%%%'
+      const note = makeNote()
+      const app = await bootApp({
+        localStorage: { wallpapers: legacyCache() },
+        chromeLocal: { ...local, notes: [note], version: NOW - DAY },
+      })
+      const data = app.chrome.storage.local.data
+
+      expect(data.wallpaper_videos_3).toBe(local.wallpaper_videos_3)
+      expect(data.wallpaper_videos_0).toBe('video/w0.mp4')
+      expect(data.wallpapers[3].url).toBe('data:image/png;base64,%%%')
+      expect(app.idb?.size ?? 0).toBe(0)
+      expect(data[`note_${note.id}`]).toMatchObject({ id: note.id })
+      expect(errors).toHaveBeenCalledTimes(1)
+    })
   })
 })
 
@@ -148,7 +271,7 @@ describe('setting', () => {
     await app.click(tile)
 
     expect(app.chrome.storage.local.data.wallpapers[1].active).toBe(true)
-    expect(app.ls('wallpapers').map((w) => w.url)).toEqual(['img/w0.jpg', 'img/w1.jpg'])
+    expect(app.ls('wallpapers')).toEqual([W0, { slot: 1, url: 'img/w1.jpg', video: 'video/w1.mp4', active: true }])
     expect(document.querySelector(tile).classList.contains('active')).toBe(true)
   })
 
@@ -167,19 +290,36 @@ describe('setting', () => {
   it('uploads an image into an editable wallpaper slot', async () => {
     const app = await bootApp()
     await app.click('#btn_settings')
-    stubFilePicker(new window.File(['png-bytes'], 'w.png', { type: 'image/png' }))
+    const file = new window.File(['png-bytes'], 'w.png', { type: 'image/png' })
+    stubFilePicker(file)
     const edit = '[click-emit="setting_wallpaper_edit:3"]'
     const tile = document.querySelector(edit).parentElement
 
     await app.click(edit)
-    await app.waitFor(() => app.chrome.storage.local.data.wallpaper_videos_3 === '')
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].media === true)
 
     const { wallpapers } = app.chrome.storage.local.data
-    expect(wallpapers[3].url).toMatch(/^data:image\/png;base64,/)
-    expect(wallpapers[3].editbale).toBe(true)
-    expect(tile.style.backgroundImage).toContain(wallpapers[3].url)
+    expect(wallpapers[3]).toEqual({ media: true, editbale: true })
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.idb.get(3).video).toBeNull()
+    expect(tile.style.backgroundImage).toContain('blob:sein/')
     // The slot is not active yet, so the active cache is unchanged.
-    expect(app.ls('wallpapers').map((w) => w.url)).toEqual(['img/w0.jpg'])
+    expect(app.ls('wallpapers')).toEqual([W0])
+  })
+
+  it('settings shows user slots from IndexedDB', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const app = await bootApp({
+      chromeLocal: { wallpapers: [...DEFAULT_META, { media: true, editbale: true }] },
+      localStorage: { wallpapers: [W0] },
+      media: { 3: { image, video: null } },
+    })
+    const tile = '[click-emit="setting_wallpaper_toggle:3"]'
+
+    await app.click('#btn_settings')
+    await app.waitFor(() => document.querySelector(tile)?.style.backgroundImage.includes('blob:'))
+
+    expect(document.querySelector(tile).style.backgroundImage).toContain(objectUrlOf(app, image))
   })
 
   it('rejects a file that is neither image nor video', async () => {

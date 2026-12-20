@@ -1,64 +1,163 @@
 import storage from './core/storage'
+import logger from './core/logger'
+import media from './core/media'
+import { dataUrlToBlob } from './core/dataUrl'
 
 const DEFAULT_WALLPAPERS = [
-  { url: 'img/w0.jpg', video: 0, active: true },
-  { url: 'img/w1.jpg', video: 1 },
-  { url: 'img/w2.jpg', video: 2 },
+  { url: 'img/w0.jpg', video: 'video/w0.mp4', active: true },
+  { url: 'img/w1.jpg', video: 'video/w1.mp4' },
+  { url: 'img/w2.jpg', video: 'video/w2.mp4' },
 ]
-
-const DEFAULT_VIDEOS = {
-  wallpaper_videos_0: 'video/w0.mp4',
-  wallpaper_videos_1: 'video/w1.mp4',
-  wallpaper_videos_2: 'video/w2.mp4',
-}
 
 // Empty slots the user can fill from the settings panel. `editbale` (sic) is the stored key.
 const PLACEHOLDER = { url: 'img/placeholder.png', editbale: true }
 const SLOTS = 12
+const VIDEO_KEY = /^wallpaper_videos_/
 
 const wallpaper = {}
 
 wallpaper.init = () => {
-  chrome.storage.local.set({
-    ...DEFAULT_VIDEOS,
-    wallpapers: [...DEFAULT_WALLPAPERS, ...Array(SLOTS - DEFAULT_WALLPAPERS.length).fill(PLACEHOLDER)],
-  })
+  const wallpapers = [...DEFAULT_WALLPAPERS, ...Array(SLOTS - DEFAULT_WALLPAPERS.length).fill(PLACEHOLDER)]
 
-  return wallpaper.cache(DEFAULT_WALLPAPERS)
+  chrome.storage.local.set({ wallpapers })
+
+  return wallpaper.cache(wallpapers)
 }
 
-// Keep the active wallpapers in localStorage so that boot can pick one synchronously.
+// Keep the active wallpapers (with their slot number) in localStorage so that boot can pick one synchronously.
 wallpaper.cache = (wallpapers) => {
   try {
-    return (storage.wallpapers = wallpapers.filter((w) => w.active))
+    return (storage.wallpapers = wallpapers.map((w, slot) => ({ slot, ...w })).filter((w) => w.active))
   } catch (error) {
     alert('The value of wallpapers exceeded the quota')
     throw error
   }
 }
 
-wallpaper.boot = () => {
-  const wallpapers = storage.wallpapers || wallpaper.init()
-  const pick = wallpapers[Math.floor(Math.random() * wallpapers.length)]
+// Turn the legacy metadata (data URLs inside `wallpapers`, `video: <index>`, `wallpaper_videos_N` keys) into
+// Blobs in IndexedDB plus small metadata. Legacy keys go last, so an interrupted run can simply run again.
+wallpaper.migrate = async (local) => {
+  const { wallpapers } = local
 
-  if (!pick) {
+  if (!Array.isArray(wallpapers)) {
     return
   }
 
-  window.wall.style.backgroundImage = `url(${pick.url})`
+  const legacyKeys = Object.keys(local).filter((key) => VIDEO_KEY.test(key))
+  const blobs = new Map()
 
-  if (pick.video > -1) {
-    // Video data can be large: read it after the first paint.
-    setTimeout(() => {
-      const key = `wallpaper_videos_${pick.video}`
+  // Decode everything first: a corrupt data URL must fail before anything is written.
+  const migrated = wallpapers.map((meta, slot) => {
+    const video = local[`wallpaper_videos_${meta.video}`]
 
-      chrome.storage.local.get(key, (data) => {
-        const source = document.createElement('source')
-        source.src = data[key]
-        source.type = 'video/mp4'
-        window.wall_video.appendChild(source)
+    if (typeof meta.url === 'string' && meta.url.startsWith('data:')) {
+      blobs.set(slot, {
+        image: dataUrlToBlob(meta.url),
+        video: typeof video === 'string' && video.startsWith('data:') ? dataUrlToBlob(video) : null,
       })
-    })
+
+      return { media: true, editbale: true, ...(meta.active === undefined ? {} : { active: meta.active }) }
+    }
+
+    if (typeof meta.video === 'number') {
+      const rest = { ...meta }
+      delete rest.video
+      return typeof video === 'string' && video && !video.startsWith('data:') ? { ...rest, video } : rest
+    }
+
+    return meta
+  })
+
+  for (const [slot, value] of blobs) {
+    await media.put(slot, value)
+  }
+
+  await chrome.storage.local.set({ wallpapers: migrated })
+  wallpaper.cache(migrated)
+
+  if (legacyKeys.length) {
+    await chrome.storage.local.remove(legacyKeys)
+  }
+}
+
+// Paint #wall and #wall_video for `pick`. `mediaPromise` resolves to the IndexedDB value of a user slot.
+// Returns false when a user slot has no media.
+wallpaper.show = async (pick, mediaPromise) => {
+  let image = pick.url
+  let video = pick.video
+  let type = 'video/mp4'
+
+  if (pick.media) {
+    const value = await mediaPromise
+
+    if (!value) {
+      return false
+    }
+
+    image = URL.createObjectURL(value.image)
+    video = value.video && URL.createObjectURL(value.video)
+    type = value.video?.type || type
+  }
+
+  window.wall.style.backgroundImage = `url(${image})`
+
+  // A legacy (not yet migrated) pick still has a video index: nothing to play then.
+  if (typeof video === 'string' && video) {
+    const source = document.createElement('source')
+    source.src = video
+    source.type = type
+    window.wall_video.appendChild(source)
+  }
+
+  return true
+}
+
+// A user slot whose media is gone: stop offering it.
+const deactivate = async (slot) => {
+  storage.wallpapers = storage.wallpapers.filter((w) => w.slot !== slot)
+
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+
+  if (wallpapers?.[slot]) {
+    wallpapers[slot].active = false
+    await chrome.storage.local.set({ wallpapers })
+  }
+}
+
+wallpaper.boot = async () => {
+  try {
+    let candidates = storage.wallpapers || wallpaper.init()
+
+    if (candidates.some((w) => w.slot === undefined)) {
+      try {
+        await wallpaper.migrate(await chrome.storage.local.get(null))
+      } catch (error) {
+        logger.error('Wallpaper migration failed', error)
+      }
+
+      candidates = storage.wallpapers
+    }
+
+    while (candidates.length) {
+      const pick = candidates[Math.floor(Math.random() * candidates.length)]
+      const mediaPromise = pick.media ? media.get(pick.slot) : undefined
+
+      try {
+        if (await wallpaper.show(pick, mediaPromise)) {
+          return
+        }
+
+        logger.error(`Wallpaper slot ${pick.slot} has no media`)
+        await deactivate(pick.slot)
+      } catch (error) {
+        logger.error(`Wallpaper slot ${pick.slot} failed`, error)
+      }
+
+      // Never pick the same slot twice in one boot.
+      candidates = candidates.filter((w) => w !== pick)
+    }
+  } catch (error) {
+    logger.error('Wallpaper boot failed', error)
   }
 }
 

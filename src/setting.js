@@ -2,6 +2,8 @@ import storage from './core/storage'
 import event from './core/event'
 import noter from './noter'
 import wallpaper from './wallpaper'
+import media from './core/media'
+import logger from './core/logger'
 
 const SLOTS = 12
 const PER_ROW = 6
@@ -10,7 +12,8 @@ const setting = {
   isOpen: false,
 }
 
-// Ask for a file, read it with reader[readAs] (readAsText, readAsDataURL), then call onLoad(file, result).
+// Ask for a file, read it with reader[readAs] (readAsText), then call onLoad(file, result).
+// With readAs null the file is handed over unread: onLoad(file).
 const pickFile = (readAs, onLoad) => {
   const input = document.createElement('input')
   input.type = 'file'
@@ -19,6 +22,11 @@ const pickFile = (readAs, onLoad) => {
     'change',
     () => {
       const file = input.files[0]
+
+      if (!readAs) {
+        return onLoad(file)
+      }
+
       const reader = new FileReader()
 
       reader.addEventListener('load', () => onLoad(file, reader.result))
@@ -33,6 +41,10 @@ const pickFile = (readAs, onLoad) => {
 const wallpaperPreview = (style, className = 'settings-wall-pre', attributes = '', inner = '') => `
     <div class="${className}" style="${style}" ${attributes}>${inner}</div>`
 
+// Image of a preview tile: user slots come from IndexedDB, the others are files of the extension.
+const previewUrl = (wall, value) =>
+  wall.media ? (value ? URL.createObjectURL(value.image) : 'img/placeholder.png') : wall.url
+
 setting.render = () => {
   const walW = Math.floor(window.settings_wallpapers.clientWidth / PER_ROW - 11)
   const walH = Math.floor((walW * holder.w_h) / holder.w_w)
@@ -43,11 +55,21 @@ setting.render = () => {
     SLOTS,
   )
 
-  chrome.storage.local.get('wallpapers', ({ wallpapers }) => {
+  chrome.storage.local.get('wallpapers', async ({ wallpapers }) => {
+    let stored = new Map()
+
+    if (wallpapers.some((wall) => wall.media)) {
+      try {
+        stored = await media.all()
+      } catch (error) {
+        logger.error('Cannot read wallpapers from IndexedDB', error)
+      }
+    }
+
     window.settings_wallpapers.innerHTML = wallpapers
       .map((wall, index) =>
         wallpaperPreview(
-          `${size} background-image: url(${wall.url})`,
+          `${size} background-image: url(${previewUrl(wall, stored.get(index))})`,
           wall.active ? 'settings-wall-pre active' : 'settings-wall-pre',
           `click-emit="setting_wallpaper_toggle:${index}"`,
           wall.editbale ? `<span click-emit="setting_wallpaper_edit:${index}">EDIT</span>` : '',
@@ -68,48 +90,67 @@ setting.toggle = (state = !setting.isOpen) => {
   }
 }
 
-// Save a new picture (and video, or '' for none) into wallpaper slot `index`, and show it on its preview.
-const saveWallpaper = async (index, patch, video, preview) => {
-  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+// Store the picture (and video, or null) of wallpaper slot `index`, then point its metadata at it and show it on its
+// preview. The metadata changes only after the Blobs are written.
+const saveWallpaper = async (index, value, preview) => {
+  await media.put(index, value)
 
-  Object.assign(wallpapers[index], patch)
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+  const { active } = wallpapers[index]
+
+  wallpapers[index] = { media: true, editbale: true, ...(active === undefined ? {} : { active }) }
   wallpaper.cache(wallpapers)
 
-  chrome.storage.local.set({
-    wallpapers,
-    [`wallpaper_videos_${index}`]: video,
-  })
+  await chrome.storage.local.set({ wallpapers })
 
-  preview.style.backgroundImage = `url(${patch.url})`
+  preview.style.backgroundImage = `url(${URL.createObjectURL(value.image)})`
 }
 
-// Draw the first frame of a video (data URL) as a JPEG data URL.
-const videoPoster = (src, type) =>
-  new Promise((resolve) => {
+// Draw the first frame of a video file as a WebP Blob, at most as large as the viewport.
+// Not covered by tests: jsdom cannot decode video or draw on a canvas.
+const videoPoster = (file) =>
+  new Promise((resolve, reject) => {
     const video = document.createElement('video')
     const source = document.createElement('source')
     const canvas = document.createElement('canvas')
+    const src = URL.createObjectURL(file)
 
     video.className = 'invisible'
     canvas.className = 'invisible'
 
     source.setAttribute('src', src)
-    source.setAttribute('type', type)
+    source.setAttribute('type', file.type)
     video.appendChild(source)
     window.setting_box.appendChild(video)
 
+    const cleanup = () => {
+      video.remove()
+      canvas.remove()
+      URL.revokeObjectURL(src)
+    }
+
+    video.addEventListener('error', () => {
+      cleanup()
+      reject(new Error('Cannot decode the video'))
+    })
+
     video.addEventListener('canplaythrough', () => {
       setTimeout(() => {
-        canvas.width = video.videoWidth
-        canvas.height = video.videoHeight
+        const scale = Math.min(1, holder.w_w / video.videoWidth, holder.w_h / video.videoHeight)
+
+        canvas.width = Math.round(video.videoWidth * scale)
+        canvas.height = Math.round(video.videoHeight * scale)
         window.setting_box.appendChild(canvas)
 
-        canvas.getContext('2d').drawImage(video, 0, 0, video.videoWidth, video.videoHeight)
-        const poster = canvas.toDataURL('image/jpeg')
-
-        video.remove()
-        canvas.remove()
-        resolve(poster)
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+        canvas.toBlob(
+          (poster) => {
+            cleanup()
+            return poster ? resolve(poster) : reject(new Error('Cannot encode the poster'))
+          },
+          'image/webp',
+          0.8,
+        )
       }, 200)
     })
   })
@@ -186,14 +227,18 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
 
   const preview = target.parentElement
 
-  pickFile('readAsDataURL', async (file, dataUrl) => {
+  pickFile(null, async (file) => {
     if (file.type.startsWith('video/')) {
-      const poster = await videoPoster(dataUrl, file.type)
-      return saveWallpaper(index, { url: poster, video: index }, dataUrl, preview)
+      try {
+        return await saveWallpaper(index, { image: await videoPoster(file), video: file }, preview)
+      } catch (error) {
+        logger.error('Cannot save the video wallpaper', error)
+        return alert('Cannot read this video')
+      }
     }
 
     if (file.type.startsWith('image/')) {
-      return saveWallpaper(index, { url: dataUrl }, '', preview)
+      return saveWallpaper(index, { image: file, video: null }, preview)
     }
 
     alert('Only accept image or video')
