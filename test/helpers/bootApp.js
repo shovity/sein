@@ -270,6 +270,8 @@ export const bootApp = async ({
 
   if (images) {
     seededStores.images = new Map(Object.entries(images))
+    // A version 2 database has both stores, whatever the test seeds.
+    seededStores.media ??= new Map()
   }
 
   const idb = createFakeIndexedDB(media || images ? { sein: seededStores } : {}, images ? { sein: 2 } : {})
@@ -301,12 +303,12 @@ export const bootApp = async ({
     flush,
     advance,
 
-    // The Map behind the sein/media object store (undefined until the app creates it).
     // The Map behind the sein/images object store (undefined until it exists).
     get images() {
       return idb.stores.sein?.images
     },
 
+    // The Map behind the sein/media object store (undefined until the app creates it).
     get idb() {
       return idb.stores.sein?.media
     },

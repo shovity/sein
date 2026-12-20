@@ -162,13 +162,14 @@ describe('harness: fake chrome', () => {
     expect(app.images.get('h1')).toEqual({ blob: image, at: 5 })
 
     // Opening the seeded version does not upgrade; a higher one reports the seeded version as oldVersion.
+    let sameUpgraded = false
     let oldVersion = null
     const same = indexedDB.open('sein', 2)
     same.onupgradeneeded = () => {
-      oldVersion = 'upgraded'
+      sameUpgraded = true
     }
     await app.flush()
-    expect(oldVersion).toBe(null)
+    expect(sameUpgraded).toBe(false)
 
     const higher = indexedDB.open('sein', 3)
     higher.onupgradeneeded = (event) => {
@@ -176,6 +177,13 @@ describe('harness: fake chrome', () => {
     }
     await app.flush()
     expect(oldVersion).toBe(2)
+  })
+
+  it('an images-only seed still creates an empty media store', async () => {
+    const app = await bootApp({ images: { h1: { blob: new Blob(['i']), at: 1 } } })
+
+    expect(app.idb).toBeInstanceOf(Map)
+    expect(app.idb.size).toBe(0)
   })
 
   it('chrome.storage.local.reads records get keys', async () => {
