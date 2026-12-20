@@ -192,37 +192,86 @@ event.on('setting_backup', async () => {
   URL.revokeObjectURL(url)
 })
 
-event.on('setting_restore', () => {
-  pickFile('readAsText', async (_, text) => {
-    // `notes` is the format of older backups.
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+// Parse a backup file and decode its media before anything is touched. Returns null when the file is not a backup
+// (or a data URL is corrupt), so a bad file never wipes the current data.
+const parseBackup = (text) => {
+  try {
     const { local, storage, notes, media: slots } = JSON.parse(text)
 
-    // Restore replaces everything: drop notes (new and legacy format) and legacy videos first.
-    const stale = Object.keys(await chrome.storage.local.get(null)).filter(
-      (key) => key === 'notes' || key === 'version' || key.startsWith('note_') || key.startsWith('wallpaper_videos_'),
-    )
-
-    if (stale.length) {
-      await chrome.storage.local.remove(stale)
+    if (!isObject(local) && !isObject(storage) && !Array.isArray(notes)) {
+      return null
     }
 
-    await media.clear()
-
-    if (storage) {
-      Object.assign(window.localStorage, storage)
+    if ((local !== undefined && !isObject(local)) || (storage !== undefined && !isObject(storage))) {
+      return null
     }
 
-    if (local) {
-      await chrome.storage.local.set(local)
+    if (notes !== undefined && !Array.isArray(notes)) {
+      return null
     }
 
-    for (const [slot, { image, video }] of Object.entries(slots || {})) {
-      await media.put(+slot, { image: dataUrlToBlob(image), video: video ? dataUrlToBlob(video) : null })
+    if (slots !== undefined && !isObject(slots)) {
+      return null
     }
 
-    // `notes` is the format of older backups.
-    if (notes) {
-      await noter.replaceAll(notes)
+    const blobs = Object.entries(slots || {}).map(([slot, { image, video }]) => {
+      if (typeof image !== 'string' || (video != null && typeof video !== 'string') || !Number.isInteger(+slot)) {
+        throw new Error('Invalid media slot')
+      }
+
+      return [+slot, { image: dataUrlToBlob(image), video: video ? dataUrlToBlob(video) : null }]
+    })
+
+    return { local, storage, notes, blobs }
+  } catch (error) {
+    logger.error('Invalid backup file', error)
+    return null
+  }
+}
+
+event.on('setting_restore', () => {
+  pickFile('readAsText', async (_, text) => {
+    const backup = parseBackup(text)
+
+    if (!backup) {
+      return window.alert('Invalid backup file')
+    }
+
+    const { local, storage, notes, blobs } = backup
+
+    try {
+      // Restore replaces everything: drop notes (new and legacy format) and legacy videos first.
+      const stale = Object.keys(await chrome.storage.local.get(null)).filter(
+        (key) => key === 'notes' || key === 'version' || key.startsWith('note_') || key.startsWith('wallpaper_videos_'),
+      )
+
+      if (stale.length) {
+        await chrome.storage.local.remove(stale)
+      }
+
+      await media.clear()
+
+      if (storage) {
+        Object.assign(window.localStorage, storage)
+      }
+
+      if (local) {
+        await chrome.storage.local.set(local)
+      }
+
+      for (const [slot, value] of blobs) {
+        await media.put(slot, value)
+      }
+
+      // `notes` is the format of older backups.
+      if (notes) {
+        await noter.replaceAll(notes)
+      }
+    } catch (error) {
+      logger.error('Restore failed', error)
+      return window.alert('Restore failed')
     }
 
     window.alert('Restore completed')

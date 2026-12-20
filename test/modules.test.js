@@ -503,6 +503,61 @@ describe('setting', () => {
     }
   })
 
+  it.each([['{}'], ['{"foo":1}'], ['[1]'], ['{"local":[]}'], ['not json']])(
+    'restore of %s alerts and touches nothing',
+    async (text) => {
+      const note = makeNote()
+      const app = await bootApp({
+        chromeLocal: { [`note_${note.id}`]: note },
+        media: { 5: { image: new window.Blob(['x'], { type: 'image/png' }), video: null } },
+      })
+      stubFilePicker(new window.File([text], 'backup.json', { type: 'application/json' }))
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      window.alert.mockClear()
+
+      await app.click('[click-emit="setting_restore"]')
+      await app.waitFor(() => window.alert.mock.calls.length > 0)
+
+      expect(window.alert).toHaveBeenCalledWith('Invalid backup file')
+      expect(app.chrome.storage.local.data[`note_${note.id}`]).toEqual(note)
+      expect(app.idb.size).toBe(1)
+    },
+  )
+
+  it('restore with a malformed media data URL touches nothing', async () => {
+    const note = makeNote()
+    const app = await bootApp({
+      chromeLocal: { [`note_${note.id}`]: note },
+      media: { 5: { image: new window.Blob(['x'], { type: 'image/png' }), video: null } },
+    })
+    stubFilePicker(
+      new window.File(
+        [JSON.stringify({ ...BACKUP_FIXTURE, media: { 3: { image: 'garbage', video: null } } })],
+        'b.json',
+      ),
+    )
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    window.alert.mockClear()
+
+    await app.click('[click-emit="setting_restore"]')
+    await app.waitFor(() => window.alert.mock.calls.length > 0)
+
+    expect(window.alert).toHaveBeenCalledWith('Invalid backup file')
+    expect(app.chrome.storage.local.data[`note_${note.id}`]).toEqual(note)
+    expect(app.chrome.storage.local.data.notes).toBeUndefined()
+    expect(app.idb.size).toBe(1)
+  })
+
+  it('restore reports a failure after the wipe instead of completing', async () => {
+    const app = await bootApp()
+    vi.spyOn(app.chrome.storage.local, 'set').mockRejectedValue(new Error('quota'))
+
+    await restore(app, BACKUP_FIXTURE)
+
+    expect(window.alert).toHaveBeenCalledWith('Restore failed')
+    expect(window.alert).not.toHaveBeenCalledWith('Restore completed')
+  })
+
   it('restore clears media not in the backup', async () => {
     const app = await bootApp({ media: { 5: { image: new window.Blob(['x'], { type: 'image/png' }), video: null } } })
 
@@ -525,7 +580,7 @@ describe('setting', () => {
   it('restore of media without a video stores null', async () => {
     const app = await bootApp()
 
-    await restore(app, { media: { 2: { image: 'data:image/png;base64,aW1n', video: null } } })
+    await restore(app, { storage: {}, media: { 2: { image: 'data:image/png;base64,aW1n', video: null } } })
 
     expect(app.idb.get(2).video).toBeNull()
   })
