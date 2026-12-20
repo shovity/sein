@@ -4,6 +4,7 @@ import noter from './noter'
 import wallpaper from './wallpaper'
 import media from './core/media'
 import logger from './core/logger'
+import { blobToDataUrl, dataUrlToBlob } from './core/dataUrl'
 
 const SLOTS = 12
 const PER_ROW = 6
@@ -168,9 +169,16 @@ event.on('setting_close', () => setting.toggle(false))
 event.on('setting_open', () => setting.toggle(true))
 
 event.on('setting_backup', async () => {
+  const slots = {}
+
+  for (const [slot, { image, video }] of await media.all()) {
+    slots[slot] = { image: await blobToDataUrl(image), video: video ? await blobToDataUrl(video) : null }
+  }
+
   const data = {
     local: await chrome.storage.local.get(),
     storage: window.localStorage,
+    media: slots,
   }
 
   const blob = new Blob([JSON.stringify(data)], { type: 'text/plain' })
@@ -187,7 +195,18 @@ event.on('setting_backup', async () => {
 event.on('setting_restore', () => {
   pickFile('readAsText', async (_, text) => {
     // `notes` is the format of older backups.
-    const { local, storage, notes } = JSON.parse(text)
+    const { local, storage, notes, media: slots } = JSON.parse(text)
+
+    // Restore replaces everything: drop notes (new and legacy format) and legacy videos first.
+    const stale = Object.keys(await chrome.storage.local.get(null)).filter(
+      (key) => key === 'notes' || key === 'version' || key.startsWith('note_') || key.startsWith('wallpaper_videos_'),
+    )
+
+    if (stale.length) {
+      await chrome.storage.local.remove(stale)
+    }
+
+    await media.clear()
 
     if (storage) {
       Object.assign(window.localStorage, storage)
@@ -197,9 +216,13 @@ event.on('setting_restore', () => {
       await chrome.storage.local.set(local)
     }
 
+    for (const [slot, { image, video }] of Object.entries(slots || {})) {
+      await media.put(+slot, { image: dataUrlToBlob(image), video: video ? dataUrlToBlob(video) : null })
+    }
+
+    // `notes` is the format of older backups.
     if (notes) {
-      noter.notes = notes
-      noter.save()
+      await noter.replaceAll(notes)
     }
 
     window.alert('Restore completed')

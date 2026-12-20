@@ -426,6 +426,109 @@ describe('setting', () => {
     expect(app.chrome.storage.local.data.notes).toEqual(BACKUP_FIXTURE.local.notes)
     expect(app.chrome.storage.local.data.wallpapers).toEqual(BACKUP_FIXTURE.local.wallpapers)
   })
+
+  const restore = async (app, backup) => {
+    stubFilePicker(new window.File([JSON.stringify(backup)], 'backup.json', { type: 'application/json' }))
+    // jsdom cannot reload the page; restore ends with window.location.reload().
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    window.alert.mockClear()
+
+    await app.click('[click-emit="setting_restore"]')
+    await app.waitFor(() => window.alert.mock.calls.length > 0)
+  }
+
+  it('backup includes IndexedDB media as data URLs', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const video = new window.Blob(['vid'], { type: 'video/mp4' })
+    const app = await bootApp({ media: { 3: { image, video } } })
+    let blob = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      blob = b
+      return 'blob:backup'
+    })
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    await app.click('[click-emit="setting_backup"]')
+    await app.waitFor(() => blob)
+
+    const data = JSON.parse(await blob.text())
+    expect(data.media['3'].image).toMatch(/^data:image\/png;base64,/)
+    expect(data.media['3'].video).toMatch(/^data:video\/mp4;base64,/)
+  })
+
+  it('restore replaces notes created after the backup', async () => {
+    const extra = makeNote({ msg: 'after the backup' })
+    const app = await bootApp({ chromeLocal: { [`note_${extra.id}`]: extra } })
+
+    await restore(app, BACKUP_FIXTURE)
+
+    const { data } = app.chrome.storage.local
+    expect(data[`note_${extra.id}`]).toBeUndefined()
+    expect(data.notes).toEqual(BACKUP_FIXTURE.local.notes)
+  })
+
+  it('restore removes the legacy notes, version and wallpaper_videos keys', async () => {
+    const app = await bootApp({
+      chromeLocal: { notes: [makeNote()], version: NOW, wallpaper_videos_4: 'data:video/mp4;base64,AA==' },
+    })
+
+    await restore(app, { local: { wallpapers: BACKUP_FIXTURE.local.wallpapers }, storage: {} })
+
+    const { data } = app.chrome.storage.local
+    expect(data.notes).toBeUndefined()
+    expect(data.version).toBeUndefined()
+    expect(data.wallpaper_videos_4).toBeUndefined()
+  })
+
+  it('restore keeps a backup note whose id already exists locally', async () => {
+    const local = makeNote({ msg: 'local' })
+    const restored = { ...local, msg: 'restored', updatedAt: NOW - 5 * DAY }
+    const app = await bootApp({ chromeLocal: { [`note_${local.id}`]: local } })
+
+    await restore(app, { local: { [`note_${local.id}`]: restored }, storage: {} })
+    await app.advance(5000)
+
+    expect(app.chrome.storage.local.data[`note_${local.id}`]).toEqual(restored)
+  })
+
+  it('restore of a top-level notes backup writes each note under its own key', async () => {
+    const app = await bootApp()
+    const notes = [makeNote({ msg: 'very old' }), makeNote({ msg: 'very old 2' })]
+
+    await restore(app, { notes })
+
+    const { data } = app.chrome.storage.local
+    for (const note of notes) {
+      expect(data[`note_${note.id}`]).toEqual(note)
+    }
+  })
+
+  it('restore clears media not in the backup', async () => {
+    const app = await bootApp({ media: { 5: { image: new window.Blob(['x'], { type: 'image/png' }), video: null } } })
+
+    await restore(app, BACKUP_FIXTURE)
+
+    expect(app.idb.size).toBe(0)
+  })
+
+  it('restore writes backup media', async () => {
+    const app = await bootApp()
+    const media = { 3: { image: 'data:image/png;base64,aW1n', video: 'data:video/mp4;base64,dmlk' } }
+
+    await restore(app, { ...BACKUP_FIXTURE, media })
+
+    const stored = app.idb.get(3)
+    expect(stored.image.type).toBe('image/png')
+    expect(stored.video.type).toBe('video/mp4')
+  })
+
+  it('restore of media without a video stores null', async () => {
+    const app = await bootApp()
+
+    await restore(app, { media: { 2: { image: 'data:image/png;base64,aW1n', video: null } } })
+
+    expect(app.idb.get(2).video).toBeNull()
+  })
 })
 
 describe('click emitter', () => {
