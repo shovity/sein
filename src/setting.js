@@ -224,7 +224,7 @@ const parseBackup = (text) => {
       return [+slot, { image: dataUrlToBlob(image), video: video ? dataUrlToBlob(video) : null }]
     })
 
-    return { local, storage, notes, blobs }
+    return { local, storage, notes, blobs, hasMedia: slots !== undefined }
   } catch (error) {
     logger.error('Invalid backup file', error)
     return null
@@ -239,19 +239,27 @@ event.on('setting_restore', () => {
       return window.alert('Invalid backup file')
     }
 
-    const { local, storage, notes, blobs } = backup
+    const { local, storage, notes, blobs, hasMedia } = backup
 
     try {
-      // Restore replaces everything: drop notes (new and legacy format) and legacy videos first.
+      // Restore replaces everything: drop notes (new and legacy format) first, and, when the backup carries
+      // wallpaper data, the legacy videos and the media. A notes-only backup leaves the wallpapers alone.
+      const replacesMedia = Boolean(local || hasMedia)
       const stale = Object.keys(await chrome.storage.local.get(null)).filter(
-        (key) => key === 'notes' || key === 'version' || key.startsWith('note_') || key.startsWith('wallpaper_videos_'),
+        (key) =>
+          key === 'notes' ||
+          key === 'version' ||
+          key.startsWith('note_') ||
+          (replacesMedia && key.startsWith('wallpaper_videos_')),
       )
 
       if (stale.length) {
         await chrome.storage.local.remove(stale)
       }
 
-      await media.clear()
+      if (replacesMedia) {
+        await media.clear()
+      }
 
       if (storage) {
         Object.assign(window.localStorage, storage)

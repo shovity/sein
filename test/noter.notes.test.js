@@ -30,6 +30,36 @@ describe('note storage', () => {
     expect(writes[removeAt]).toEqual({ op: 'remove', keys: ['notes', 'version'] })
   })
 
+  it('notes are rendered and the legacy keys kept when the migration write fails', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const a = makeNote()
+    const app = await boot([a], {
+      beforeImport: (chrome) => vi.spyOn(chrome.storage.local, 'set').mockRejectedValue(new Error('quota')),
+    })
+
+    expect(app.renderedNoteIds()).toEqual([a.id])
+    expect(app.chrome.storage.local.data.notes).toEqual([a])
+    expect(errors).toHaveBeenCalled()
+  })
+
+  it('a failed note write is logged and written again by the next save', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const note = makeNote()
+    const app = await boot([note])
+    const { local } = app.chrome.storage
+    const set = vi.spyOn(local, 'set').mockRejectedValueOnce(new Error('quota'))
+
+    await app.typeInNote(note.id, 'first')
+    expect(errors).toHaveBeenCalled()
+    expect(set).toHaveBeenCalledTimes(1)
+    expect(stored(app, note.id).msg).not.toBe('first')
+
+    // Nothing changed in the note itself: only the rolled back entry makes the next flush write it.
+    await app.typeInNote(note.id, 'second')
+    expect(set).toHaveBeenCalledTimes(2)
+    expect(stored(app, note.id).msg).toBe('second')
+  })
+
   it('migration keeps the newer of array and key', async () => {
     const a = makeNote({ msg: 'old' })
     const newer = { ...a, msg: 'new', updatedAt: a.updatedAt + 1000 }

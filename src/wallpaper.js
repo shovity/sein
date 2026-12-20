@@ -48,15 +48,25 @@ wallpaper.migrate = async (local) => {
   const legacyKeys = Object.keys(local).filter((key) => VIDEO_KEY.test(key))
   const blobs = new Map()
 
-  // Decode everything first: a corrupt data URL must fail before anything is written.
+  // Decode everything first, slot by slot. A slot that fails to decode is logged and left exactly as it was
+  // (metadata entry and video key), so it is tried again next boot and the other slots still migrate.
+  const kept = new Set()
   const migrated = wallpapers.map((meta, slot) => {
-    const video = local[`wallpaper_videos_${meta.video}`]
+    const videoKey = `wallpaper_videos_${meta.video}`
+    const video = local[videoKey]
 
     if (typeof meta.url === 'string' && meta.url.startsWith('data:')) {
-      blobs.set(slot, {
-        image: dataUrlToBlob(meta.url),
-        video: typeof video === 'string' && video.startsWith('data:') ? dataUrlToBlob(video) : null,
-      })
+      try {
+        blobs.set(slot, {
+          image: dataUrlToBlob(meta.url),
+          video: typeof video === 'string' && video.startsWith('data:') ? dataUrlToBlob(video) : null,
+        })
+      } catch (error) {
+        logger.error(`Wallpaper slot ${slot} migration failed`, error)
+        kept.add(videoKey)
+
+        return meta
+      }
 
       return { media: true, editbale: true, ...(meta.active === undefined ? {} : { active: meta.active }) }
     }
@@ -77,8 +87,10 @@ wallpaper.migrate = async (local) => {
   await chrome.storage.local.set({ wallpapers: migrated })
   wallpaper.cache(migrated)
 
-  if (legacyKeys.length) {
-    await chrome.storage.local.remove(legacyKeys)
+  const obsolete = legacyKeys.filter((key) => !kept.has(key))
+
+  if (obsolete.length) {
+    await chrome.storage.local.remove(obsolete)
   }
 }
 

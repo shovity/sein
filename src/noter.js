@@ -84,15 +84,22 @@ noter.load = async (local) => {
   noter.notes = [...byId.values()]
   noter.saved = new Map(noter.notes.map((note) => [String(note.id), note.updatedAt]))
 
-  if (Object.keys(migrated).length) {
-    await chrome.storage.local.set(migrated)
-  }
-
-  if ('notes' in local || 'version' in local) {
-    await chrome.storage.local.remove(['notes', 'version'])
-  }
-
+  // Show the notes first: a failing migration write must not leave the board empty.
   noter.render()
+  util.mark('sein:notes-rendered')
+
+  try {
+    if (Object.keys(migrated).length) {
+      await chrome.storage.local.set(migrated)
+    }
+
+    if ('notes' in local || 'version' in local) {
+      await chrome.storage.local.remove(['notes', 'version'])
+    }
+  } catch (error) {
+    // The legacy keys stay, so the next boot retries.
+    logger.error('Notes migration failed', error)
+  }
 }
 
 // Boot: notes come from the read boot started (see core/preload.js).
@@ -100,7 +107,6 @@ noter.fetch = async () => {
   const local = await preload().local
   util.mark('sein:notes-data')
   await noter.load(local)
-  util.mark('sein:notes-rendered')
 }
 
 // Replace every note (a restore): the old note keys go, then the new notes are written.
@@ -129,6 +135,8 @@ const flush = () => {
   const set = {}
   const remove = []
   const ids = new Set()
+  // What `saved` held before this flush, to roll back when a write fails (so the next save retries).
+  const previous = new Map()
 
   for (const note of noter.notes) {
     const id = String(note.id)
@@ -136,6 +144,7 @@ const flush = () => {
 
     if (noter.saved.get(id) !== note.updatedAt) {
       set[NOTE_PREFIX + id] = note
+      previous.set(id, { before: noter.saved.get(id), written: note.updatedAt })
       noter.saved.set(id, note.updatedAt)
     }
   }
@@ -143,16 +152,40 @@ const flush = () => {
   for (const id of [...noter.saved.keys()]) {
     if (!ids.has(id)) {
       remove.push(NOTE_PREFIX + id)
+      previous.set(id, { before: noter.saved.get(id), removed: true })
       noter.saved.delete(id)
     }
   }
 
+  const rollback = (error, failed) => {
+    logger.error('Noter save failed', error)
+
+    for (const id of failed) {
+      const { before, written, removed } = previous.get(id)
+
+      // Leave entries alone that something else (a newer save, a sync) has updated meanwhile.
+      if (removed ? !noter.saved.has(id) : noter.saved.get(id) === written) {
+        noter.saved.set(id, before)
+      }
+    }
+  }
+
+  const write = (op, arg, keys) => {
+    const failed = keys.map((key) => key.slice(NOTE_PREFIX.length))
+
+    try {
+      Promise.resolve(chrome.storage.local[op](arg)).catch((error) => rollback(error, failed))
+    } catch (error) {
+      rollback(error, failed)
+    }
+  }
+
   if (Object.keys(set).length) {
-    chrome.storage.local.set(set)
+    write('set', set, Object.keys(set))
   }
 
   if (remove.length) {
-    chrome.storage.local.remove(remove)
+    write('remove', remove, remove)
   }
 
   logger.debug('noter: Noter save:', noter.notes)
@@ -1244,11 +1277,14 @@ noter.boot = () => {
     }
   })
 
-  noter.fetch().then(async () => {
-    noter.clearTrash()
-    await noter.push()
-    await noter.pull()
-  })
+  noter
+    .fetch()
+    .then(async () => {
+      noter.clearTrash()
+      await noter.push()
+      await noter.pull()
+    })
+    .catch((error) => logger.error('Noter boot failed', error))
 }
 
 export default noter

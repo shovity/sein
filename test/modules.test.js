@@ -196,7 +196,7 @@ describe('wallpaper', () => {
       expect(writes.filter((w) => w.op === 'remove')).toHaveLength(1)
     })
 
-    it('corrupt legacy data URL keeps legacy keys', async () => {
+    it('a corrupt legacy data URL keeps its slot in legacy form and does not break boot', async () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
       const local = legacyLocal()
       local.wallpapers[3].url = 'data:image/png;base64,%%%'
@@ -208,10 +208,31 @@ describe('wallpaper', () => {
       const data = app.chrome.storage.local.data
 
       expect(data.wallpaper_videos_3).toBe(local.wallpaper_videos_3)
-      expect(data.wallpaper_videos_0).toBe('video/w0.mp4')
+      expect(data.wallpaper_videos_0).toBeUndefined()
       expect(data.wallpapers[3].url).toBe('data:image/png;base64,%%%')
+      expect(data.wallpapers[3].video).toBe(3)
+      expect(data.wallpapers[0]).toEqual({ url: 'img/w0.jpg', video: 'video/w0.mp4', active: true })
       expect(app.idb?.size ?? 0).toBe(0)
       expect(data[`note_${note.id}`]).toMatchObject({ id: note.id })
+      expect(errors).toHaveBeenCalledTimes(1)
+    })
+
+    it('one corrupt slot does not stop the other slots from migrating', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const local = legacyLocal()
+      local.wallpapers[4] = { url: 'data:image/png;base64,%%%', video: 4, active: true }
+      local.wallpaper_videos_4 = dataUrlOf(video, 'video/mp4')
+      const app = await bootApp({ localStorage: { wallpapers: legacyCache() }, chromeLocal: local })
+      const data = app.chrome.storage.local.data
+
+      expect(data.wallpapers[3]).toEqual({ media: true, editbale: true, active: true })
+      expect(await bytesOf(app.idb.get(3).image)).toEqual(image)
+      expect(await bytesOf(app.idb.get(3).video)).toEqual(video)
+      expect(app.idb.has(4)).toBe(false)
+      expect(data.wallpapers[4]).toEqual({ url: 'data:image/png;base64,%%%', video: 4, active: true })
+      expect(data.wallpaper_videos_4).toBe(local.wallpaper_videos_4)
+      expect(data.wallpaper_videos_3).toBeUndefined()
+      expect(data.wallpaper_videos_0).toBeUndefined()
       expect(errors).toHaveBeenCalledTimes(1)
     })
   })
@@ -478,6 +499,20 @@ describe('setting', () => {
     expect(data.notes).toBeUndefined()
     expect(data.version).toBeUndefined()
     expect(data.wallpaper_videos_4).toBeUndefined()
+  })
+
+  it('restore of a notes-only backup leaves the wallpaper media alone', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const wallpapers = [...BACKUP_FIXTURE.local.wallpapers]
+    wallpapers[3] = { media: true, editbale: true, active: true }
+    const app = await bootApp({ chromeLocal: { wallpapers }, media: { 3: { image, video: null } } })
+    const notes = [makeNote({ msg: 'only notes' })]
+
+    await restore(app, { notes })
+
+    expect(app.idb.get(3).image).toBe(image)
+    expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({ media: true, editbale: true, active: true })
+    expect(app.chrome.storage.local.data[`note_${notes[0].id}`]).toEqual(notes[0])
   })
 
   it('restore keeps a backup note whose id already exists locally', async () => {
