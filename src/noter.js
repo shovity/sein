@@ -72,8 +72,9 @@ const currentWorkspace = () => noter.workspace
 const loading = new Map()
 const accepts = (workspace) => noter.loaded.has(workspace) || loading.has(workspace)
 
-// Ids another tab removed while notes were being read here: what a read returns for them is already gone.
-const vanished = new Set()
+// id -> the latest value (undefined once removed) other tabs wrote for a note while notes were being read here: a
+// read may return an older copy than that.
+const changedDuringRead = new Map()
 let reads = 0
 
 const track = async (work) => {
@@ -83,7 +84,7 @@ const track = async (work) => {
     return await work()
   } finally {
     if (!--reads) {
-      vanished.clear()
+      changedDuringRead.clear()
     }
   }
 }
@@ -252,9 +253,7 @@ noter.load = async (local) => {
       await chrome.storage.local.remove(['notes', 'version'])
     }
   } catch (error) {
-    // The legacy keys stay, so the next boot retries. It reads everything again only without an index: one that
-    // lacks the legacy notes would hide them.
-    noteIndex.clear()
+    // The legacy keys stay: the background check (reconcile) of every boot retries.
     logger.error('Notes migration failed', error)
   }
 
@@ -299,11 +298,26 @@ const readNotes = async (listed) =>
 const adopt = (stored) => {
   const taken = []
 
-  for (const note of stored) {
-    const id = String(note.id)
+  for (const read of stored) {
+    const id = String(read.id)
+    let note = read
+
+    // Changed by another tab since the read: removed, or moved to a workspace not loaded here, it is not taken.
+    if (changedDuringRead.has(id)) {
+      const latest = changedDuringRead.get(id)
+
+      if (!latest || latest.updatedAt >= read.updatedAt) {
+        if (!latest || !accepts(latest.workspace)) {
+          continue
+        }
+
+        note = latest
+      }
+    }
+
     const index = findIndex(id)
 
-    if (vanished.has(id) || noter.deleted.has(id) || (index >= 0 && !(note.updatedAt > noter.notes[index].updatedAt))) {
+    if (noter.deleted.has(id) || (index >= 0 && !(note.updatedAt > noter.notes[index].updatedAt))) {
       continue
     }
 
@@ -391,6 +405,29 @@ noter.fetch = async () => {
   util.mark('sein:notes-rendered')
 }
 
+// The legacy `notes` array still stored (a boot migration that failed): its notes newer than their own key, or with
+// none, are written to their keys and indexed, then the legacy keys go. A boot with an index never reads it otherwise.
+const migrateLegacy = async () => {
+  const { notes } = await chrome.storage.local.get(['notes', 'version'])
+  const legacy = Array.isArray(notes) ? notes.filter((note) => note?.id !== undefined) : []
+  const stored = legacy.length ? await chrome.storage.local.get(legacy.map((note) => NOTE_PREFIX + note.id)) : {}
+  const migrated = legacy.filter((note) => !(stored[NOTE_PREFIX + note.id]?.updatedAt >= note.updatedAt))
+
+  try {
+    if (migrated.length) {
+      await chrome.storage.local.set(Object.fromEntries(migrated.map((note) => [NOTE_PREFIX + note.id, note])))
+      migrated.forEach(indexStored)
+    }
+
+    await chrome.storage.local.remove(['notes', 'version'])
+  } catch (error) {
+    logger.error('Notes migration failed', error)
+    return
+  }
+
+  await renderIfShown(adopt(migrated.filter((note) => findNote(note.id) || accepts(note.workspace))))
+}
+
 // The index against the stored keys, in the background: entries whose note is gone are dropped, and notes it lacks
 // are read (a batch at a time), indexed, and taken in when their workspace is loaded.
 const reconcile = async () => {
@@ -398,6 +435,11 @@ const reconcile = async () => {
   // from the keys has been removed since.
   const entries = noteIndex.entries()
   const keys = await chrome.storage.local.getKeys()
+
+  if (keys.includes('notes') || keys.includes('version')) {
+    await migrateLegacy()
+  }
+
   const stored = keys.filter((key) => key.startsWith(NOTE_PREFIX)).map((key) => key.slice(NOTE_PREFIX.length))
   const present = new Set(stored)
 
@@ -1918,8 +1960,8 @@ noter.boot = () => {
         const id = key.slice(NOTE_PREFIX.length)
         incoming.set(id, newValue)
 
-        if (newValue === undefined && reads) {
-          vanished.add(id)
+        if (reads) {
+          changedDuringRead.set(id, newValue)
         }
       }
     }

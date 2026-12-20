@@ -261,6 +261,54 @@ describe('notes index', () => {
     expect(app.chrome.storage.local.data[`note_${a.id}`]).toEqual(moved)
   })
 
+  it('note moved away by another tab while its workspace is read is not taken stale', async () => {
+    const a = makeNote({ workspace: 0 })
+    const moving = makeNote({ workspace: 1, msg: `<img data-img="${IMAGE}">` })
+    const app = await boot({
+      notes: [a, moving],
+      localStorage: { [`i:${moving.id}`]: { ...entryOf(moving), img: [IMAGE] } },
+      // The images never come: workspace 1 is taken in only once the image wait gives up.
+      beforeImport: () => vi.spyOn(indexedDB, 'open').mockImplementation(() => ({})),
+    })
+    expect(readKeys(app)).toContain(`note_${moving.id}`)
+
+    const moved = { ...moving, workspace: TRASH, removeAt: NOW, updatedAt: NOW + 1 }
+    app.chrome.storage.local.data[`note_${moving.id}`] = moved
+    app.chrome.simulateExternalChange({ [`note_${moving.id}`]: { oldValue: moving, newValue: moved } })
+    await app.advance(500)
+
+    await app.click('#btn_switch_workspace')
+    expect(app.renderedNoteIds()).toEqual([])
+
+    await app.advance(5000)
+    expect(app.chrome.storage.local.data[`note_${moving.id}`]).toEqual(moved)
+    expect(app.chrome.storage.local.writes.filter((w) => w.keys.includes(`note_${moving.id}`))).toEqual([])
+  })
+
+  it('legacy notes left by a failed migration are migrated by a later boot', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const legacy = makeNote({ workspace: 0, msg: 'legacy only' })
+    const keyed = makeNote({ workspace: 0 })
+    const first = await bootApp({
+      chromeLocal: { notes: [legacy], version: NOW - DAY, [`note_${keyed.id}`]: keyed },
+      localStorage: { last_clear_trash: NOW },
+      beforeImport: (chrome) => vi.spyOn(chrome.storage.local, 'set').mockRejectedValue(new Error('quota')),
+    })
+    await first.advance(100)
+    expect(first.chrome.storage.local.data.notes).toEqual([legacy])
+
+    const app = await bootApp({
+      chromeLocal: first.chrome.storage.local.data,
+      rawLocalStorage: { ...window.localStorage },
+    })
+    await app.advance(100)
+
+    expect(app.renderedNoteIds().sort()).toEqual([legacy.id, keyed.id].sort())
+    expect(app.chrome.storage.local.data[`note_${legacy.id}`]).toEqual(legacy)
+    expect(app.chrome.storage.local.data.notes).toBeUndefined()
+    expect(app.ls(`i:${legacy.id}`)).toEqual(entryOf(legacy))
+  })
+
   it('tab keeps its workspace when another tab switches', async () => {
     const a = makeNote({ workspace: 0 })
     const other = makeNote({ workspace: 1 })
