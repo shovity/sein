@@ -84,43 +84,7 @@ bookmark.fetch = () => {
   })
 }
 
-// The bar opens on hover of a 1px strip at the right edge, easy to hit only when the screen edge stops the
-// mouse. In a small window the mouse runs past it, and a page sees no mouse outside its window, so instead:
-// leaving the window within EDGE px of the right edge and coming back there within RETURN_MS opens the bar.
-const EDGE = 100
-const RETURN_MS = 2000
-
-bookmark.watchEdge = () => {
-  const bar = window.r_snack
-  let lastX = null
-  let leftAt = null
-
-  document.addEventListener('mouseout', ({ relatedTarget }) => {
-    if (!relatedTarget && lastX !== null && lastX >= window.innerWidth - EDGE) {
-      leftAt = Date.now()
-    }
-  })
-
-  document.addEventListener('mousemove', ({ clientX, target }) => {
-    const nearEdge = clientX >= window.innerWidth - EDGE
-
-    if (leftAt !== null) {
-      if (nearEdge && Date.now() - leftAt <= RETURN_MS) {
-        bar.classList.add('open')
-      }
-
-      leftAt = null
-    } else if (!nearEdge && !bar.contains(target)) {
-      bar.classList.remove('open')
-    }
-
-    lastX = clientX
-  })
-}
-
 bookmark.boot = () => {
-  bookmark.watchEdge()
-
   bookmark.bookmarkBarElement.addEventListener('click', ({ target }) => {
     const header = [target, target.parentNode].find((el) => el.hasAttribute?.('data-parent-id'))
 

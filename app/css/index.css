@@ -63,24 +63,25 @@ body {
 
 /*Bookmark Bar*/
 
+/* --edge: width of the invisible hover strip at the right edge. The transparent padding covers it, so
+   the bar itself stays off screen until hover, then slides in to the same place as before. */
 #r_snack {
+  --edge: 100px;
   overflow-y: auto;
-  padding-left: 10px;
+  padding-left: calc(var(--edge) + 10px);
   position: fixed;
   top: 0;
-  left: calc(100% - 1px);
+  left: calc(100% - var(--edge));
   height: 100vh;
   transition: transform 0.3s ease-in-out;
   z-index: 11;
 }
 
-#r_snack:hover,
-#r_snack.open {
-  transform: translateX(calc(-100% + 1px));
+#r_snack:hover {
+  transform: translateX(calc(-100% + var(--edge)));
 }
 
-#r_snack:hover + #menu_float,
-#r_snack.open + #menu_float {
+#r_snack:hover + #menu_float {
   opacity: 0;
   pointer-events: none;
 }
