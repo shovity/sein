@@ -348,7 +348,10 @@ export const bootApp = async ({
 
     renderedNoteIds: () => [...document.querySelectorAll('#note_box .note')].map((el) => el.id.replace(/^noteid_/, '')),
 
-    storedNotes: () => chrome.storage.local.data.notes ?? [],
+    storedNotes: () =>
+      Object.entries(chrome.storage.local.data)
+        .filter(([key]) => key.startsWith('note_'))
+        .map(([, note]) => note),
 
     ls(key) {
       const raw = window.localStorage[key]

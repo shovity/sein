@@ -12,6 +12,84 @@ const boot = (notes, extra = {}) =>
 const stored = (app, id) => app.storedNotes().find((n) => n.id === id)
 const editorOf = (app, id) => app.noteEl(id).querySelector('.note-editor')
 
+describe('note storage', () => {
+  it('boot migrates the legacy notes array', async () => {
+    const a = makeNote()
+    const b = makeNote()
+    const app = await boot([a, b])
+    const { data, writes } = app.chrome.storage.local
+
+    expect(data.notes).toBeUndefined()
+    expect(data.version).toBeUndefined()
+    expect(app.storedNotes()).toEqual([a, b])
+
+    const setAt = writes.findIndex((w) => w.op === 'set' && w.keys.includes(`note_${a.id}`))
+    const removeAt = writes.findIndex((w) => w.op === 'remove' && w.keys.includes('notes'))
+    expect(setAt).toBeGreaterThanOrEqual(0)
+    expect(removeAt).toBeGreaterThan(setAt)
+    expect(writes[removeAt]).toEqual({ op: 'remove', keys: ['notes', 'version'] })
+  })
+
+  it('migration keeps the newer of array and key', async () => {
+    const a = makeNote({ msg: 'old' })
+    const newer = { ...a, msg: 'new', updatedAt: a.updatedAt + 1000 }
+    const app = await bootApp({
+      chromeLocal: { notes: [a], version: NOW - DAY, [`note_${a.id}`]: newer },
+      localStorage: { last_clear_trash: NOW },
+    })
+
+    expect(app.storedNotes()).toEqual([newer])
+    expect(app.noteEl(a.id).querySelector('.note-editor').innerHTML).toBe('new')
+  })
+
+  it('a store already on note keys is not rewritten at boot', async () => {
+    const a = makeNote()
+    const app = await bootApp({ chromeLocal: { [`note_${a.id}`]: a }, localStorage: { last_clear_trash: NOW } })
+
+    const { writes } = app.chrome.storage.local
+    expect(writes.filter((w) => w.keys.some((key) => key.startsWith('note')))).toEqual([])
+    expect(app.renderedNoteIds()).toEqual([a.id])
+  })
+
+  it('typing writes only the edited note', async () => {
+    const notes = [makeNote(), makeNote(), makeNote()]
+    const app = await boot(notes)
+
+    await app.typeInNote(notes[1].id, 'edited')
+
+    expect(app.chrome.storage.local.writes.at(-1)).toEqual({ op: 'set', keys: [`note_${notes[1].id}`] })
+  })
+
+  it('typing is written without advancing timers', async () => {
+    const note = makeNote()
+    const app = await boot([note])
+
+    await app.typeInNote(note.id, 'instant')
+
+    expect(stored(app, note.id).msg).toBe('instant')
+  })
+
+  it('deleting an empty note removes its key', async () => {
+    const empty = makeNote({ msg: '' })
+    const app = await boot([empty, makeNote()])
+
+    await app.click(`[click-emit="note_remove:${empty.id}"]`)
+
+    expect(app.chrome.storage.local.writes.at(-1)).toEqual({ op: 'remove', keys: [`note_${empty.id}`] })
+    expect(app.chrome.storage.local.data[`note_${empty.id}`]).toBeUndefined()
+  })
+
+  it('mark bumps updatedAt', async () => {
+    const note = makeNote()
+    const app = await boot([note])
+    await app.advance(1000)
+
+    await app.click(`[click-emit="note_mark:${note.id},danger"]`)
+
+    expect(stored(app, note.id)).toMatchObject({ status: 'danger', updatedAt: Date.now() })
+  })
+})
+
 describe('note lifecycle', () => {
   it('renders note status and #mono class', async () => {
     const note = makeNote({ status: 'danger', msg: '#mono code' })
@@ -27,7 +105,6 @@ describe('note lifecycle', () => {
   it('add note button creates a default note', async () => {
     const app = await boot([])
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
-    const versionBefore = app.chrome.storage.local.data.version
     await app.advance(1000)
     const clickedAt = Date.now()
 
@@ -46,7 +123,7 @@ describe('note lifecycle', () => {
       y: Math.floor(0.5 * (900 - 250)),
     })
     expect(typeof notes[0].updatedAt).toBe('number')
-    expect(app.chrome.storage.local.data.version).toBeGreaterThan(versionBefore)
+    expect(app.chrome.storage.local.writes.at(-1)).toEqual({ op: 'set', keys: [`note_${clickedAt}`] })
     expect(app.renderedNoteIds()).toEqual([String(clickedAt)])
   })
 
@@ -64,12 +141,12 @@ describe('note lifecycle', () => {
   it('typing without change does not save', async () => {
     const note = makeNote({ msg: 'same' })
     const app = await boot([note])
-    const versionBefore = app.chrome.storage.local.data.version
     await app.advance(1000)
+    const writesBefore = app.chrome.storage.local.writes.length
 
     await app.typeInNote(note.id, 'same')
 
-    expect(app.chrome.storage.local.data.version).toBe(versionBefore)
+    expect(app.chrome.storage.local.writes).toHaveLength(writesBefore)
     expect(stored(app, note.id).updatedAt).toBe(note.updatedAt)
   })
 

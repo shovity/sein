@@ -173,50 +173,70 @@ describe('cross-tab sync', () => {
       localStorage: { last_clear_trash: NOW },
     })
     await app.advance(500)
-    return { app, note, version: app.chrome.storage.local.data.version }
+    return { app, note }
   }
 
-  it('newer version from another tab replaces notes', async () => {
-    const { app, version } = await bootWith()
-    const incoming = makeNote({ id: '9000' })
+  const editorText = (app, id) => app.noteEl(id).querySelector('.note-editor').innerHTML
 
-    app.chrome.simulateExternalChange({ notes: { newValue: [incoming] }, version: { newValue: version + 1 } })
+  it('newer note from another tab is applied', async () => {
+    const { app, note } = await bootWith()
+
+    app.chrome.simulateExternalChange({ note_9000: { newValue: makeNote({ id: '9000' }) } })
     await app.advance(500)
 
-    expect(app.renderedNoteIds()).toEqual(['9000'])
+    expect(app.renderedNoteIds()).toContain('9000')
+    expect(app.renderedNoteIds()).toContain(note.id)
   })
 
-  it('equal version is ignored', async () => {
-    const { app, note, version } = await bootWith()
+  it('remote change with equal or older updatedAt is ignored', async () => {
+    const { app, note } = await bootWith()
+
+    for (const updatedAt of [note.updatedAt, note.updatedAt - 1000]) {
+      app.chrome.simulateExternalChange({ [`note_${note.id}`]: { newValue: { ...note, msg: 'remote', updatedAt } } })
+      await app.advance(500)
+    }
+
+    expect(editorText(app, note.id)).toBe(note.msg)
+  })
+
+  it('newer change to a known note replaces it', async () => {
+    const { app, note } = await bootWith()
 
     app.chrome.simulateExternalChange({
-      notes: { newValue: [makeNote({ id: '9000' })] },
-      version: { newValue: version },
+      [`note_${note.id}`]: { newValue: { ...note, msg: 'remote', updatedAt: note.updatedAt + 1 } },
     })
     await app.advance(500)
 
-    expect(app.renderedNoteIds()).toEqual([note.id])
+    expect(editorText(app, note.id)).toBe('remote')
   })
 
-  it('older version is ignored', async () => {
-    const { app, note, version } = await bootWith()
+  it('remote removal removes the note', async () => {
+    const { app, note } = await bootWith()
 
-    app.chrome.simulateExternalChange({
-      notes: { newValue: [makeNote({ id: '9000' })] },
-      version: { newValue: version - 1 },
-    })
+    app.chrome.simulateExternalChange({ [`note_${note.id}`]: { oldValue: note } })
     await app.advance(500)
 
-    expect(app.renderedNoteIds()).toEqual([note.id])
+    expect(app.renderedNoteIds()).not.toContain(note.id)
+  })
+
+  it('remote change to another note is applied and not echoed', async () => {
+    const { app, note } = await bootWith()
+    const other = makeNote({ id: '9001' })
+    await app.typeInNote(note.id, 'typed')
+
+    app.chrome.simulateExternalChange({ note_9001: { newValue: { ...other, updatedAt: Date.now() + 1 } } })
+    await app.advance(500)
+    await app.typeInNote(note.id, 'typed again')
+
+    expect(app.renderedNoteIds()).toEqual(expect.arrayContaining([note.id, '9001']))
+    const { writes } = app.chrome.storage.local
+    expect(writes.filter((w) => w.keys.includes('note_9001'))).toEqual([])
   })
 
   it('non-local namespace is ignored', async () => {
-    const { app, note, version } = await bootWith()
+    const { app, note } = await bootWith()
 
-    app.chrome.simulateExternalChange(
-      { notes: { newValue: [makeNote({ id: '9000' })] }, version: { newValue: version + 1 } },
-      'sync',
-    )
+    app.chrome.simulateExternalChange({ note_9000: { newValue: makeNote({ id: '9000' }) } }, 'sync')
     await app.advance(500)
 
     expect(app.renderedNoteIds()).toEqual([note.id])

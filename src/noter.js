@@ -24,15 +24,24 @@ const noter = {
     push: util.debounce(1000),
   },
 
-  version: null,
   eqCodeReady: null,
   notes: [],
+
+  // id -> updatedAt of each note as last written to (or read from) chrome.storage.local.
+  saved: new Map(),
 }
+
+const NOTE_PREFIX = 'note_'
 
 const currentWorkspace = () => +storage.workspace || 0
 
 // Ids are strings in notes and in the DOM; `==` also matches one given as a number.
 const findIndex = (id) => noter.notes.findIndex((note) => note.id == id)
+// Mark a note changed. flush finds changes by updatedAt, so it always moves forward, even within one millisecond.
+const touch = (note) => {
+  note.updatedAt = Math.max(Date.now(), (note.updatedAt || 0) + 1)
+}
+
 const findNote = (id) => noter.notes.find((note) => note.id == id)
 const noteElement = (id) => document.getElementById(`noteid_${id}`)
 
@@ -42,23 +51,121 @@ const syncTarget = () => {
   return { url, secret }
 }
 
-noter.fetch = async () => {
-  const local = await chrome.storage.local.get(['notes', 'version'])
+const noteKeys = (local) => Object.keys(local).filter((key) => key.startsWith(NOTE_PREFIX))
 
-  noter.notes = local.notes || []
-  noter.version = local.version
+// Build noter.notes from everything in chrome.storage.local (one `note_<id>` key per note). Notes still in the legacy
+// `notes` array are moved to their own keys, the newer of the array's and the key's copy winning; the legacy keys
+// are removed only once the new ones are written.
+noter.load = async (local) => {
+  const byId = new Map()
+  const legacy = Array.isArray(local.notes) ? local.notes : []
+  const migrated = {}
+
+  for (const note of legacy) {
+    byId.set(note.id, note)
+  }
+
+  for (const key of noteKeys(local)) {
+    const note = local[key]
+    const other = byId.get(note.id)
+
+    if (!other || note.updatedAt >= other.updatedAt) {
+      byId.set(note.id, note)
+    }
+  }
+
+  for (const note of legacy) {
+    if (byId.get(note.id) === note) {
+      migrated[NOTE_PREFIX + note.id] = note
+    }
+  }
+
+  noter.notes = [...byId.values()]
+  noter.saved = new Map(noter.notes.map((note) => [String(note.id), note.updatedAt]))
+
+  if (Object.keys(migrated).length) {
+    await chrome.storage.local.set(migrated)
+  }
+
+  if ('notes' in local || 'version' in local) {
+    await chrome.storage.local.remove(['notes', 'version'])
+  }
+
   noter.render()
 }
 
-noter.save = () => {
-  const version = Date.now()
+noter.fetch = async () => noter.load(await chrome.storage.local.get(null))
 
-  chrome.storage.local.set({ notes: noter.notes, version })
+// Replace every note (a restore): the old note keys go, then the new notes are written.
+noter.replaceAll = async (notes) => {
+  const keys = noteKeys(await chrome.storage.local.get(null))
 
-  noter.version = version
-  noter.call.push.execute(noter.push)
+  if (keys.length) {
+    await chrome.storage.local.remove(keys)
+  }
+
+  noter.saved = new Map()
+  noter.notes = notes
+
+  const items = Object.fromEntries(notes.map((note) => [NOTE_PREFIX + note.id, note]))
+
+  if (notes.length) {
+    await chrome.storage.local.set(items)
+  }
+
+  noter.saved = new Map(notes.map((note) => [String(note.id), note.updatedAt]))
+  noter.render()
+}
+
+// Write what changed since the last write: notes whose updatedAt differs, and remove notes that are gone.
+const flush = () => {
+  const set = {}
+  const remove = []
+  const ids = new Set()
+
+  for (const note of noter.notes) {
+    const id = String(note.id)
+    ids.add(id)
+
+    if (noter.saved.get(id) !== note.updatedAt) {
+      set[NOTE_PREFIX + id] = note
+      noter.saved.set(id, note.updatedAt)
+    }
+  }
+
+  for (const id of [...noter.saved.keys()]) {
+    if (!ids.has(id)) {
+      remove.push(NOTE_PREFIX + id)
+      noter.saved.delete(id)
+    }
+  }
+
+  if (Object.keys(set).length) {
+    chrome.storage.local.set(set)
+  }
+
+  if (remove.length) {
+    chrome.storage.local.remove(remove)
+  }
 
   logger.debug('noter: Noter save:', noter.notes)
+}
+
+// Every change bumps note.updatedAt, which is how flush finds it. Batched once per microtask, so all the changes of
+// one event are written together, and nothing waits on a timer.
+let flushScheduled = false
+
+noter.save = () => {
+  noter.call.push.execute(noter.push)
+
+  if (!flushScheduled) {
+    flushScheduled = true
+
+    queueMicrotask(() => {
+      flushScheduled = false
+      flush()
+    })
+  }
 }
 
 noter.createObject = (note) => ({
@@ -103,7 +210,7 @@ noter.createElement = (note) => {
 // Add a new note: give it an id, keep it and show it.
 noter.add = (note) => {
   note.id = Date.now().toString()
-  note.updatedAt = Date.now()
+  touch(note)
   noter.notes.push(note)
 
   window.note_box.appendChild(noter.createElement(note))
@@ -176,7 +283,7 @@ noter.remove = (id) => {
   } else {
     note.workspace = TRASH
     note.removeAt = Date.now()
-    note.updatedAt = Date.now()
+    touch(note)
   }
 
   noteElement(id).remove()
@@ -188,6 +295,7 @@ noter.mark = (id, status) => {
   const note = findNote(id)
 
   note.status = note.status === status ? 'default' : status
+  touch(note)
 
   noteElement(id).setAttribute('note-status', note.status)
   noter.save()
@@ -218,7 +326,7 @@ noter.handleOnChange = ({ target, key }) => {
   }
 
   note.msg = target.innerHTML
-  note.updatedAt = Date.now()
+  touch(note)
 
   noter.save()
 }
@@ -890,15 +998,13 @@ noter.sort = (screenWidth, screenHeight) => {
 
   probe.remove()
 
-  const now = Date.now()
-
   for (const { item, x, y, w, h } of layoutNotes(items, screenWidth, screenHeight)) {
     const { note } = item
     note.x = x
     note.y = y
     note.w = w
     note.h = h
-    note.updatedAt = now
+    touch(note)
 
     if (w === item.w && h === item.h) {
       delete note.baseW
@@ -984,7 +1090,7 @@ const bootDrag = () => {
       if (note) {
         note.x = Math.max(0, Math.min(holder.w_w, event.clientX - state.deltaX))
         note.y = Math.max(0, Math.min(holder.w_h, event.clientY - state.deltaY))
-        note.updatedAt = Date.now()
+        touch(note)
       }
 
       state.move = false
@@ -996,7 +1102,7 @@ const bootDrag = () => {
         const dom = noteElement(state.resize)
         note.w = dom.offsetWidth
         note.h = dom.offsetHeight
-        note.updatedAt = Date.now()
+        touch(note)
         // The user's own size now: sort resizes around it.
         delete note.baseW
         delete note.baseH
@@ -1080,18 +1186,55 @@ noter.boot = () => {
     }
   })
 
-  // Another tab saved newer notes.
+  // Another tab changed notes. The changes are kept until the throttled handler runs, so none is dropped.
+  const incoming = new Map()
+
+  const applyIncoming = () => {
+    let changed = false
+
+    for (const [id, newValue] of incoming) {
+      const index = findIndex(id)
+      const local = noter.notes[index]
+
+      if (!newValue) {
+        // Only a note this tab has written or read: the echo of a replaceAll must not remove the new notes.
+        if (local && noter.saved.has(id)) {
+          noter.notes.splice(index, 1)
+          noter.saved.delete(id)
+          changed = true
+        }
+      } else if (!local) {
+        noter.notes.push(newValue)
+        noter.saved.set(id, newValue.updatedAt)
+        changed = true
+      } else if (newValue.updatedAt > local.updatedAt) {
+        noter.notes[index] = newValue
+        noter.saved.set(id, newValue.updatedAt)
+        changed = true
+      }
+    }
+
+    incoming.clear()
+
+    if (changed) {
+      noter.render()
+    }
+  }
+
   chrome.storage.onChanged.addListener((change, namespace) => {
     if (namespace !== 'local') {
       return
     }
 
-    noter.call.sync.execute(() => {
-      if (change.notes && change.version?.newValue > noter.version) {
-        noter.notes = change.notes.newValue
-        noter.render()
+    for (const [key, { newValue }] of Object.entries(change)) {
+      if (key.startsWith(NOTE_PREFIX)) {
+        incoming.set(key.slice(NOTE_PREFIX.length), newValue)
       }
-    })
+    }
+
+    if (incoming.size) {
+      noter.call.sync.execute(applyIncoming)
+    }
   })
 
   noter.fetch().then(async () => {

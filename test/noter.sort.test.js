@@ -121,24 +121,24 @@ describe('sort', () => {
 
   it('sort with no notes at all changes nothing', async () => {
     const app = await boot([])
-    const versionBefore = app.chrome.storage.local.data.version
+    const writesBefore = app.chrome.storage.local.writes.length
 
     await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
-    expect(app.chrome.storage.local.data.version).toBe(versionBefore)
+    expect(app.chrome.storage.local.writes).toHaveLength(writesBefore)
     expect(app.storedNotes()).toEqual([])
   })
 
   it('sort on empty workspace changes nothing', async () => {
     const { notes } = makeLayout()
     const app = await boot(notes, { workspace: 1 })
-    const versionBefore = app.chrome.storage.local.data.version
+    const writesBefore = app.chrome.storage.local.writes.length
 
     await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
-    expect(app.chrome.storage.local.data.version).toBe(versionBefore)
+    expect(app.chrome.storage.local.writes).toHaveLength(writesBefore)
     expect(app.storedNotes()).toEqual(notes)
   })
 })
