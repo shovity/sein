@@ -214,7 +214,54 @@
 - [ ] **Step 4:** Run `yarn test`. Expected: all tests PASS.
 - [ ] **Step 5:** Commit `perf(noter): boot reads only the current workspace through a localStorage index`.
 
-### Task 5: Docs and build
+### Task 5: Wallpaper images cropped and compressed to the maximized-window size
+
+Added after the user reported that a custom image wallpaper flashes black for much longer than a video wallpaper.
+- The cause: image uploads store the original file. A multi-megapixel decode keeps `#wall` black (`#000`) until it finishes.
+- Video posters are already downscaled, so they show at once.
+- The user's decision: **replace** the stored images with cropped and compressed versions, cropped to the size of the **maximized** window, not the current one.
+
+**Files:**
+- Create: `src/core/fitImage.js`
+- Modify: `src/setting.js` (image upload, video poster), `src/wallpaper.js` (one-time background conversion of existing user slots)
+- Test: `test/modules.test.js`
+
+**Interfaces:**
+- Produces:
+  - `targetSize(): { w, h }` is `Math.round(screen.availWidth * devicePixelRatio)` × `Math.round(screen.availHeight * devicePixelRatio)`. It is the maximized-window size in device pixels.
+  - `fitImage(source: Blob | HTMLVideoElement, { w, h }): Promise<Blob>`:
+    - Center-crop the source to the aspect ratio `w / h`, the same crop `background-size: cover; background-position: center` shows.
+    - Scale the crop to at most `w × h`, and never upscale.
+    - Encode with `canvas.toBlob(…, 'image/webp', 0.85)`.
+    - Decode a Blob with `createImageBitmap`.
+  - Each user slot's metadata gets `fit: '<w>x<h>'` once it is converted.
+
+- [ ] **Step 1: Write failing tests.** jsdom has no canvas or `createImageBitmap`, so stub them in the test: `createImageBitmap` returns `{ width, height }`, and a stub canvas records `drawImage` arguments and `toBlob` resolves a Blob of type `image/webp`.
+  - `uploaded image is cropped to the maximized window and stored as webp`:
+    - `screen.availWidth` 1920, `availHeight` 1040, `devicePixelRatio` 1
+    - a 4000×2000 source
+    - expect `drawImage` source rect `(sx = (4000 - 2000 * 1920 / 1040) / 2, sy = 0, sw = 2000 * 1920 / 1040, sh = 2000)` and destination 1920×1040
+    - the stored image type is `image/webp`
+    - the metadata has `fit: '1920x1040'`
+  - `small image is not upscaled`: a 800×600 source gives a destination of at most 800×600 with the target aspect ratio.
+  - `existing user slot is converted once in the background`:
+    - seed `media` slot 3 with a large image and no `fit`
+    - after boot, slot 3 holds a webp and the metadata has `fit`
+    - a second boot does not convert it again
+  - `conversion failure keeps the original`: `toBlob` yields `null`. The original Blob stays, `logger.error` is called and `fit` is not set.
+- [ ] **Step 2:** Run `yarn test test/modules.test.js`. Expected: FAIL.
+- [ ] **Step 3: Implement.**
+  - Upload of an image: `fitImage(file, targetSize())`.
+  - Video poster: `fitImage(video, targetSize())`, which replaces the current viewport scale.
+  - Conversion of existing slots:
+    - runs in the background after the wallpaper is painted, at most one slot per boot idle callback
+    - covers only slots with `media: true` and no `fit`
+    - writes the new Blob with `media.put`, then the metadata
+    - does not repaint the current tab
+- [ ] **Step 4:** Run `yarn test`. Expected: all tests PASS.
+- [ ] **Step 5:** Commit `perf(wallpaper): crop and compress wallpaper images to the maximized window`.
+
+### Task 6: Docs and build
 
 **Files:**
 - Modify: `CLAUDE.md`, `app/js/index.bundle.js`, `app/js/boot.bundle.js`
