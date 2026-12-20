@@ -50,8 +50,10 @@ Phân tích first principles (xem hội thoại) chỉ ra các điểm vi phạm
 - Characterization tests hiện khẳng định trực tiếp trên định dạng lưu (`notes`, `version`, `wallpapers` chứa data
   URL, `wallpaper_videos_N`). Đổi định dạng là thay đổi hành vi có chủ đích, nên **phải cập nhật test**, không được
   coi đó là lỗi hồi quy.
-- jsdom không có IndexedDB và `URL.createObjectURL`. Cần thêm dev dependency `fake-indexeddb`, và stub
-  `createObjectURL` trong harness.
+- jsdom không có IndexedDB và `URL.createObjectURL`. Harness thêm `test/helpers/fakeIndexedDB.js`, giống cách làm
+  `fakeChrome.js`. Fake này giữ Blob theo tham chiếu và gọi callback bằng microtask, nên `flush()` vẫn chạy được.
+  Không dùng `fake-indexeddb`, vì structured clone của Node không clone được Blob của jsdom (quyết định của tôi).
+  Harness cũng stub `createObjectURL`.
 - `fakeFetch` chặn `fetch`, vì vậy không được dùng `fetch(dataUrl)` để đổi data URL thành Blob. Phải decode bằng
   `atob`.
 
@@ -72,21 +74,22 @@ Phân tích first principles (xem hội thoại) chỉ ra các điểm vi phạm
 - Key `note_<id>` chứa object note (các trường giữ nguyên như hiện nay). Bỏ key `notes` và key `version` toàn cục.
 - **Đọc:** một lần `chrome.storage.local.get(null)`, rồi lọc các key có tiền tố `note_`. Cách này nhanh vì blob đã ra
   khỏi `chrome.storage.local`, chỉ còn notes và metadata nhỏ.
-- **Ghi:** `noter.save(...notes)` nhận các note đã đổi và đưa vào một tập "dirty". Tập này được flush bằng **một**
-  `chrome.storage.local.set` mỗi animation frame (cùng kiểu `util.raf`).
-  - Không debounce theo thời gian. Lý do: ghi một note mỗi frame đã rẻ, mà debounce thì có rủi ro mất chữ khi đóng
-    tab (quyết định của tôi).
+- **Ghi:** `noter.save()` giữ nguyên chữ ký hiện tại. Noter giữ một `Map` `id → updatedAt` của lần ghi cuối.
+  - Mỗi lần save, so `updatedAt` của từng note với Map (chỉ so số, rất rẻ):
+    - note có `updatedAt` khác: `set`
+    - id có trong Map nhưng không còn trong `noter.notes`: `remove`
+  - Việc ghi gom vào **một** lượt mỗi microtask, nên các thay đổi trong cùng một sự kiện được ghi chung.
+  - Không debounce theo thời gian, nên không mất chữ khi đóng tab.
+  - Vì vậy mọi thay đổi bắt buộc phải bump `updatedAt` (quyết định của tôi, thay cho việc từng nơi gọi phải tự
+    truyền note đã đổi).
 - **Xoá hẳn** (note rỗng, hoặc note trong trash, hoặc `clearTrash`): gọi `chrome.storage.local.remove('note_<id>')`
   trong cùng lượt flush.
-- Các nơi đang gọi `save()` phải truyền note bị ảnh hưởng: `add`, `remove`, `mark`, `handleOnChange`, kéo thả, resize,
-  `sort` (nhiều note), merge sau `pull`, `clearTrash`, restore.
-  - `noter_switch_workspace` hiện gọi `save()` dù không đổi note nào. Lời gọi này bỏ đi. Builder cần kiểm tra lại xem
-    nó có tác dụng phụ nào cần giữ không, chẳng hạn kích hoạt `push`.
 - **Đồng bộ giữa các tab:** `onChanged` được duyệt qua các key `note_*`.
   - Có `newValue` mà note chưa có ở local, hoặc `updatedAt` mới hơn: áp vào.
   - `newValue` là `undefined`: xoá note ở local.
-  - Bỏ qua thay đổi do chính tab mình ghi: so sánh toàn bộ giá trị với bản local, không chỉ `updatedAt`
-    (quyết định của tôi).
+  - Chỉ áp khi `updatedAt` mới hơn **hẳn**. Nhờ vậy thay đổi do chính tab mình ghi bị bỏ qua mà không cần so cả
+    giá trị, vì giờ mọi thay đổi đều bump `updatedAt`.
+  - Khi áp, cập nhật luôn Map ghi cuối để tab không ghi ngược lại (quyết định của tôi).
   - Render lại khi có note đã đổi thuộc workspace hiện tại. Vẫn giữ `noter.call.sync` để throttle.
 - `noter.mark` hiện không bump `updatedAt`. Trước đây việc này không gây lỗi vì các tab so `version` toàn cục. Giờ
   `mark` sẽ bump `updatedAt`, đúng quy tắc của dự án "mọi thay đổi cần lan truyền đều bump `updatedAt`". Hệ quả là
