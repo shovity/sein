@@ -6,6 +6,18 @@
  * `seed` is `{ [dbName]: { [store]: Map<key, value> } }`; a seeded database counts as version 1
  * unless `versions` (`{ [dbName]: number }`) says otherwise.
  */
+// Opt-in: real IndexedDB structured-clones on read, so a Blob read twice is two objects. By default Blobs are kept
+// by reference.
+export const cloneReads = { on: false }
+
+const copyOf = (value) =>
+  cloneReads.on && value && typeof value.image?.size === 'number'
+    ? {
+        image: new window.Blob([value.image], { type: value.image.type }),
+        video: value.video && new window.Blob([value.video], { type: value.video.type }),
+      }
+    : value
+
 export const createFakeIndexedDB = (seed = {}, seedVersions = {}) => {
   const stores = {}
   const versions = {}
@@ -48,7 +60,7 @@ export const createFakeIndexedDB = (seed = {}, seedVersions = {}) => {
       const map = dbStores[name]
 
       return {
-        get: (key) => track(map.get(key)),
+        get: (key) => track(copyOf(map.get(key))),
         getAll: () => track([...map.values()]),
         getAllKeys: () => track([...map.keys()]),
         put(value, key) {

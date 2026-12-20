@@ -215,18 +215,24 @@ wallpaper.fitOne = async () => {
     return
   }
 
-  // Set `fit` on the slot's metadata, only while it is still an unconverted user slot (it may have been replaced or
-  // cleared meanwhile). Returns whether it was written.
-  const mark = async (fit, unchanged = () => true) => {
+  const rev = wallpapers[slot].rev
+
+  // The slot as stored now, or undefined when it was replaced (another `rev`), cleared or converted meanwhile. The
+  // `rev` is a stamp written with every upload: Blobs read from IndexedDB are copies, so they cannot be compared.
+  const unchanged = async () => {
     const current = (await chrome.storage.local.get('wallpapers')).wallpapers
 
-    if (!current?.[slot]?.media || current[slot].fit || !unchanged()) {
-      return false
-    }
+    return current?.[slot]?.media && !current[slot].fit && current[slot].rev === rev ? current : undefined
+  }
 
-    current[slot] = { ...current[slot], fit }
-    await chrome.storage.local.set({ wallpapers: current })
-    return true
+  // Set `fit` on the slot's metadata, only while it is still the slot this run started with.
+  const mark = async (fit) => {
+    const current = await unchanged()
+
+    if (current) {
+      current[slot] = { ...current[slot], fit }
+      await chrome.storage.local.set({ wallpapers: current })
+    }
   }
 
   try {
@@ -242,9 +248,8 @@ wallpaper.fitOne = async () => {
 
     // The user may have replaced or cleared the slot while the image was converted: then drop the result.
     const latest = await media.get(slot)
-    const stored = (await chrome.storage.local.get('wallpapers')).wallpapers?.[slot]
 
-    if (latest?.image !== value.image || !stored?.media || stored.fit) {
+    if (latest?.image?.size !== value.image.size || latest.image.type !== value.image.type || !(await unchanged())) {
       return
     }
 

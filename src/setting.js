@@ -106,7 +106,16 @@ const saveWallpaper = async (index, value, preview, fit) => {
   const { wallpapers } = await chrome.storage.local.get('wallpapers')
   const { active } = wallpapers[index]
 
-  wallpapers[index] = { media: true, editbale: true, ...(active === undefined ? {} : { active }), ...(fit && { fit }) }
+  // `rev` stamps this upload: a background conversion of the previous image checks it before it writes.
+  const rev = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+  wallpapers[index] = {
+    media: true,
+    editbale: true,
+    ...(active === undefined ? {} : { active }),
+    ...(fit && { fit }),
+    rev,
+  }
   wallpaper.cache(wallpapers)
 
   await chrome.storage.local.set({ wallpapers })

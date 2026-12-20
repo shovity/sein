@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { bootApp, stubFilePicker } from './helpers/bootApp'
+import { cloneReads } from './helpers/fakeIndexedDB'
 import { makeNote, NOW, DAY, BACKUP_FIXTURE } from './helpers/fixtures'
 
 const TOP_SITES = [{ url: 'https://a.test/', title: 'A' }]
@@ -375,7 +376,7 @@ describe('setting', () => {
     await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].media === true)
 
     const { wallpapers } = app.chrome.storage.local.data
-    expect(wallpapers[3]).toEqual({ media: true, editbale: true })
+    expect(wallpapers[3]).toEqual({ media: true, editbale: true, rev: expect.any(String) })
     expect(app.idb.get(3).image).toBe(file)
     expect(app.idb.get(3).video).toBeNull()
     expect(tile.style.backgroundImage).toContain('blob:sein/')
@@ -851,6 +852,7 @@ describe('wallpaper images are fitted to the maximized window', () => {
   }
 
   afterEach(() => {
+    cloneReads.on = false
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
@@ -875,7 +877,12 @@ describe('wallpaper images are fitted to the maximized window', () => {
     expect([sx, sy, sw2, sh]).toEqual([(4000 - sw) / 2, 0, sw, 2000])
     expect([dx, dy, dw, dh]).toEqual([0, 0, 1920, 1040])
     expect(app.idb.get(3).image.type).toBe('image/webp')
-    expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({ media: true, editbale: true, fit: '1920x1040' })
+    expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({
+      media: true,
+      editbale: true,
+      fit: '1920x1040',
+      rev: expect.any(String),
+    })
   })
 
   it('small image is not upscaled', async () => {
@@ -958,27 +965,62 @@ describe('wallpaper images are fitted to the maximized window', () => {
     expect(second.idb.get(4).image.type).toBe('image/webp')
   })
 
+  it('converts a slot when every read returns a fresh copy of the Blobs', async () => {
+    stubImaging()
+    cloneReads.on = true
+    const app = await bootApp(seeded(imageOf(4000, 2000)))
+
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].fit === '1920x1040')
+
+    expect(app.idb.get(3).image.type).toBe('image/webp')
+  })
+
   describe('a slot changed while its image is converted', () => {
-    const run = async (change) => {
+    // `fail` makes the pending decode reject instead of resolve.
+    const run = async (change, fail = false) => {
       stubImaging()
-      let release
+      cloneReads.on = true
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      let settle
       vi.stubGlobal(
         'createImageBitmap',
-        (blob) => new Promise((resolve) => (release = () => resolve({ ...blob.dims, close() {} }))),
+        (blob) =>
+          new Promise((resolve, reject) => {
+            settle = () => (fail ? reject(new Error('corrupt')) : resolve({ ...blob.dims, close() {} }))
+          }),
       )
       const app = await bootApp(seeded(imageOf(4000, 2000)))
-      await app.waitFor(() => release)
+      await app.waitFor(() => settle)
 
       change(app)
-      release()
+      settle()
       await app.flush()
       await app.flush()
       return app
     }
 
+    // What an upload does: new media and a new rev, here with an image of the same size and type as the old one.
+    const reupload = (app, replacement) => {
+      app.idb.set(3, { image: replacement, video: null })
+      app.chrome.storage.local.data.wallpapers[3] = { media: true, editbale: true, active: true, rev: 'new' }
+    }
+
     it('keeps a re-uploaded image and its metadata', async () => {
-      const replacement = imageOf(100, 100)
-      const app = await run((app) => app.idb.set(3, { image: replacement, video: null }))
+      const replacement = new window.Blob(['original'], { type: 'image/png' })
+      const app = await run((app) => reupload(app, replacement))
+
+      expect(app.idb.get(3).image).toBe(replacement)
+      expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({
+        media: true,
+        editbale: true,
+        active: true,
+        rev: 'new',
+      })
+    })
+
+    it('does not mark a re-uploaded slot as failed', async () => {
+      const replacement = new window.Blob(['original'], { type: 'image/png' })
+      const app = await run((app) => reupload(app, replacement), true)
 
       expect(app.idb.get(3).image).toBe(replacement)
       expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
