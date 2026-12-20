@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { vi } from 'vitest'
 import { createFakeChrome } from './fakeChrome'
 import { createFakeFetch } from './fakeFetch'
+import { createFakeIndexedDB } from './fakeIndexedDB'
 import { NOW } from './fixtures'
 
 const INDEX_HTML = readFileSync(resolve(process.cwd(), 'app/index.html'), 'utf8')
@@ -124,7 +125,44 @@ const unwatchIds = () => {
   exposedIds = []
 }
 
+// jsdom has no URL.createObjectURL, and has no indexedDB. The originals are put back on teardown.
+let restoreGlobals = null
+
+const installGlobals = (idb, objectUrls) => {
+  const original = {
+    createObjectURL: Object.getOwnPropertyDescriptor(URL, 'createObjectURL'),
+    revokeObjectURL: Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL'),
+    indexedDB: Object.getOwnPropertyDescriptor(globalThis, 'indexedDB'),
+  }
+  let count = 0
+
+  URL.createObjectURL = (blob) => {
+    const url = `blob:sein/${++count}`
+    objectUrls.set(url, blob)
+    return url
+  }
+  URL.revokeObjectURL = () => {}
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, writable: true, value: idb })
+
+  restoreGlobals = () => {
+    for (const [target, name] of [
+      [URL, 'createObjectURL'],
+      [URL, 'revokeObjectURL'],
+      [globalThis, 'indexedDB'],
+    ]) {
+      if (original[name]) {
+        Object.defineProperty(target, name, original[name])
+      } else {
+        delete target[name]
+      }
+    }
+  }
+}
+
 const teardown = () => {
+  restoreGlobals?.()
+  restoreGlobals = null
+
   for (const restore of restoreListenerHooks.reverse()) {
     restore()
   }
@@ -143,9 +181,10 @@ const teardown = () => {
 
 // Called after each test (test/helpers/setup.js).
 export const cleanupApp = () => {
+  // Mocks first: a spy on a harness stub must restore before teardown removes the stub.
+  vi.restoreAllMocks()
   teardown()
   vi.useRealTimers()
-  vi.restoreAllMocks()
 }
 
 const resolveTarget = (target) => {
@@ -184,6 +223,7 @@ export const bootApp = async ({
   localStorage: seedLocalStorage = {},
   rawLocalStorage = {},
   chromeLocal = {},
+  media,
   topSites,
   bookmarkTree,
   fetch: fetchOptions,
@@ -217,6 +257,13 @@ export const bootApp = async ({
   const chrome = createFakeChrome({ local: chromeLocal, topSites, bookmarkTree })
   const fetch = createFakeFetch(fetchOptions)
 
+  // Seeded only when a test gives media, so the app's own upgrade path runs otherwise.
+  const idb = createFakeIndexedDB(
+    media ? { sein: { media: new Map(Object.entries(media).map(([slot, value]) => [Number(slot), value])) } } : {},
+  )
+  const objectUrls = new Map()
+  installGlobals(idb, objectUrls)
+
   globalThis.chrome = chrome
   globalThis.fetch = fetch
   window.alert = vi.fn()
@@ -238,8 +285,14 @@ export const bootApp = async ({
   const app = {
     chrome,
     fetch,
+    objectUrls,
     flush,
     advance,
+
+    // The Map behind the sein/media object store (undefined until the app creates it).
+    get idb() {
+      return idb.stores.sein?.media
+    },
 
     async click(target) {
       resolveTarget(target).dispatchEvent(new window.MouseEvent('click', { bubbles: true }))

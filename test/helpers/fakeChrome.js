@@ -20,6 +20,7 @@ export const createFakeChrome = ({
 } = {}) => {
   const data = clone(local)
   const onChanged = createEvent()
+  const writes = []
 
   const notifyChanged = (changes, namespace) => {
     for (const fn of onChanged.listeners) {
@@ -64,8 +65,32 @@ export const createFakeChrome = ({
       return Promise.resolve(result)
     },
 
+    // Every set/remove call, in order, so tests can assert which keys a save touched.
+    writes,
+
+    remove(keys, cb) {
+      const list = Array.isArray(keys) ? keys : [keys]
+      const changes = {}
+      writes.push({ op: 'remove', keys: [...list] })
+
+      for (const key of list) {
+        if (key in data) {
+          changes[key] = { oldValue: clone(data[key]) }
+          delete data[key]
+        }
+      }
+
+      queueMicrotask(() => {
+        notifyChanged(changes, 'local')
+        cb?.()
+      })
+
+      return Promise.resolve()
+    },
+
     set(items, cb) {
       const changes = {}
+      writes.push({ op: 'set', keys: Object.keys(items) })
 
       for (const [key, value] of Object.entries(items)) {
         changes[key] = { oldValue: clone(data[key]), newValue: clone(value) }

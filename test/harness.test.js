@@ -90,6 +90,58 @@ describe('harness: fake chrome', () => {
     expect('missing' in value).toBe(false)
   })
 
+  it('fake indexedDB stores Blobs by reference', async () => {
+    const { createFakeIndexedDB } = await import('./helpers/fakeIndexedDB')
+    const idb = createFakeIndexedDB()
+    const blob = new Blob(['x'])
+    const request = idb.open('x', 1)
+    request.onupgradeneeded = () => request.result.createObjectStore('s')
+
+    const db = await new Promise((resolve) => {
+      request.onsuccess = () => resolve(request.result)
+    })
+    const tx = db.transaction('s', 'readwrite')
+    tx.objectStore('s').put(blob, 1)
+    const completed = new Promise((resolve) => {
+      tx.oncomplete = resolve
+    })
+    await completed
+
+    const get = db.transaction('s', 'readonly').objectStore('s').get(1)
+    const result = await new Promise((resolve) => {
+      get.onsuccess = () => resolve(get.result)
+    })
+
+    expect(result).toBe(blob)
+    expect(idb.stores.x.s.get(1)).toBe(blob)
+  })
+
+  it('fake chrome remove notifies onChanged', async () => {
+    const chrome = createFakeChrome()
+    const listener = vi.fn()
+    chrome.storage.onChanged.addListener(listener)
+
+    await chrome.storage.local.set({ a: 1 })
+    await chrome.storage.local.remove('a')
+    await Promise.resolve()
+
+    expect('a' in chrome.storage.local.data).toBe(false)
+    expect(listener).toHaveBeenLastCalledWith({ a: { oldValue: 1 } }, 'local')
+    expect(chrome.storage.local.writes).toEqual([
+      { op: 'set', keys: ['a'] },
+      { op: 'remove', keys: ['a'] },
+    ])
+  })
+
+  it('bootApp seeds media and stubs createObjectURL', async () => {
+    const blob = new Blob(['img'])
+    const app = await bootApp({ media: { 3: { image: blob, video: null } } })
+
+    expect(app.idb.get(3).image).toBe(blob)
+    expect(URL.createObjectURL(blob)).toBe('blob:sein/1')
+    expect(app.objectUrls.get('blob:sein/1')).toBe(blob)
+  })
+
   it('topSites and bookmarks also answer with promises', async () => {
     const chrome = createFakeChrome({ topSites: [{ url: 'https://a.test/', title: 'A' }] })
 

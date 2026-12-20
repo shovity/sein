@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { bootApp, stubFilePicker } from './helpers/bootApp'
 import { makeNote, NOW, DAY, BACKUP_FIXTURE } from './helpers/fixtures'
 
@@ -197,15 +197,9 @@ describe('setting', () => {
   it('backup downloads chrome.storage.local and localStorage', async () => {
     const app = await bootApp({ chromeLocal: { notes: [makeNote()], version: NOW - DAY } })
     let blob = null
-    // jsdom has no URL.createObjectURL: stub it for this test only.
-    URL.createObjectURL = vi.fn((b) => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
       blob = b
       return 'blob:backup'
-    })
-    URL.revokeObjectURL = vi.fn()
-    onTestFinished(() => {
-      delete URL.createObjectURL
-      delete URL.revokeObjectURL
     })
     let download = null
     vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
