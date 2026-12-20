@@ -13,6 +13,7 @@ export const cloneReads = { on: false }
 const copyOf = (value) =>
   cloneReads.on && value && typeof value.image?.size === 'number'
     ? {
+        ...value,
         image: new window.Blob([value.image], { type: value.image.type }),
         video: value.video && new window.Blob([value.video], { type: value.video.type }),
       }
@@ -81,18 +82,47 @@ export const createFakeIndexedDB = (seed = {}, seedVersions = {}) => {
     return tx
   }
 
-  const createDb = (name) => ({
-    name,
-    objectStoreNames: { contains: (store) => store in stores[name] },
-    createObjectStore(store) {
-      stores[name][store] = new Map()
-    },
-    transaction: (storeNames) => createTransaction(stores[name], Array.isArray(storeNames) ? storeNames : [storeNames]),
-    close() {},
-  })
+  // Every connection opened, in order (see closeAbnormally).
+  const connections = []
+
+  // Like a real connection, a closed one throws InvalidStateError on transaction().
+  const createDb = (name) => {
+    const db = {
+      name,
+      closed: false,
+      onclose: null,
+      objectStoreNames: { contains: (store) => store in stores[name] },
+      createObjectStore(store) {
+        stores[name][store] = new Map()
+      },
+      transaction(storeNames) {
+        if (db.closed) {
+          throw new window.DOMException('The database connection is closing.', 'InvalidStateError')
+        }
+
+        return createTransaction(stores[name], Array.isArray(storeNames) ? storeNames : [storeNames])
+      },
+      close() {
+        db.closed = true
+      },
+    }
+
+    connections.push(db)
+    return db
+  }
 
   return {
     stores,
+    connections,
+
+    // The browser closes a connection on its own (storage cleared, disk error): `close` fires only with `fire`.
+    closeAbnormally(db = connections.at(-1), fire = true) {
+      db.closed = true
+
+      if (fire) {
+        db.onclose?.({ target: db })
+      }
+    },
 
     open(name, version = 1) {
       const request = {

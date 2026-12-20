@@ -27,7 +27,8 @@ describe('note storage', () => {
     const removeAt = writes.findIndex((w) => w.op === 'remove' && w.keys.includes('notes'))
     expect(setAt).toBeGreaterThanOrEqual(0)
     expect(removeAt).toBeGreaterThan(setAt)
-    expect(writes[removeAt]).toEqual({ op: 'remove', keys: ['notes', 'version'] })
+    expect(writes[removeAt]).toEqual({ op: 'remove', keys: ['notes', 'version', 'notes_migrated'] })
+    expect(data.notes_migrated).toBeUndefined()
   })
 
   it('notes are rendered and the legacy keys kept when the migration write fails', async () => {
@@ -331,5 +332,56 @@ describe('note lifecycle', () => {
     await app.mouse('mouseup', null, { clientX: 5000, clientY: -50 })
 
     expect(stored(app, note.id)).toMatchObject({ x: 1600, y: 0 })
+  })
+})
+
+describe('legacy notes left by a migration whose cleanup failed', () => {
+  // The legacy keys cannot be removed: the migration wrote the note keys, but `notes` and `version` stay.
+  const failLegacyRemove = (chrome) => {
+    const { local } = chrome.storage
+    const remove = local.remove
+
+    local.remove = (keys, cb) =>
+      [keys].flat().includes('notes') ? Promise.reject(new Error('quota')) : remove(keys, cb)
+  }
+
+  it.each([
+    ['without an index', false],
+    ['with an index', true],
+  ])('a note deleted since is not brought back by a later boot (%s)', async (_, index) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const kept = makeNote({ msg: 'kept' })
+    const gone = makeNote({ msg: '' })
+    const first = await boot([kept, gone], { beforeImport: failLegacyRemove })
+    expect(first.chrome.storage.local.data.notes).toHaveLength(2)
+
+    await first.click(`[click-emit="note_remove:${gone.id}"]`)
+    expect(first.chrome.storage.local.data[`note_${gone.id}`]).toBeUndefined()
+
+    const localStorage = index ? { ...window.localStorage } : { last_clear_trash: String(NOW) }
+    const app = await bootApp({ chromeLocal: first.chrome.storage.local.data, rawLocalStorage: localStorage })
+    await app.advance(1000)
+
+    expect(app.renderedNoteIds()).toEqual([kept.id])
+    expect(app.chrome.storage.local.data[`note_${gone.id}`]).toBeUndefined()
+    expect(app.chrome.storage.local.data.notes).toBeUndefined()
+  })
+
+  it.each([
+    ['without an index', false],
+    ['with an index', true],
+  ])('a legacy copy without updatedAt never wins over the keyed copy (%s)', async (_, index) => {
+    const keyed = makeNote({ msg: 'keyed' })
+    const legacy = { ...keyed, msg: 'legacy' }
+    delete legacy.updatedAt
+    const app = await bootApp({
+      chromeLocal: { notes: [legacy], version: NOW - DAY, [`note_${keyed.id}`]: keyed },
+      localStorage: { last_clear_trash: NOW, ...(index ? { [`i:${keyed.id}`]: { w: 0, u: keyed.updatedAt } } : {}) },
+    })
+    await app.advance(1000)
+
+    expect(editorOf(app, keyed.id).innerHTML).toBe('keyed')
+    expect(stored(app, keyed.id)).toEqual(keyed)
+    expect(app.chrome.storage.local.data.notes).toBeUndefined()
   })
 })

@@ -12,8 +12,21 @@ const TRASH = -1
 //   current `workspace` (`notes`: id -> index entry). Without an index (`full`), everything: boot rebuilds the index.
 // - `images`: hash -> Blob of the images the index lists for those notes, read in parallel (empty when `full`).
 // - `media`: when the wallpaper picked from the localStorage cache is a user slot, its media from IndexedDB.
+// - `takeChanges()`: the chrome.storage changes made since the read started (other tabs writing notes), kept until the
+//   noter listens itself. It returns them and stops keeping them.
 const create = () => {
   util.mark('sein:start')
+
+  // Registered before the read starts: a note another tab writes meanwhile is in neither the read nor the noter's own
+  // listener, which comes much later (index.js).
+  const changes = []
+  const keep = (change, namespace) => {
+    if (namespace === 'local') {
+      changes.push(change)
+    }
+  }
+
+  chrome.storage.onChanged.addListener(keep)
 
   const cache = storage.wallpapers
   const usable = Array.isArray(cache) && cache.length > 0 && cache.every((w) => w.slot !== undefined)
@@ -36,6 +49,10 @@ const create = () => {
     // A failed read is retried by the noter, which reports it.
     images: images.getMany(refs).catch(() => new Map()),
     media: pick?.media ? media.get(pick.slot) : null,
+    takeChanges() {
+      chrome.storage.onChanged.removeListener(keep)
+      return changes.splice(0)
+    },
   }
 }
 

@@ -51,7 +51,29 @@ const pasteClipboard = (app, id, { files = [], data = {} }) => {
 
 const pngFile = () => new window.File([bytesOf(PNG_BASE64)], 'a.png', { type: 'image/png' })
 
+// IndexedDB is blocked by another connection: every open fails.
+const blockedDatabase = () =>
+  vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+    const request = {}
+    queueMicrotask(() => request.onblocked?.({ target: request }))
+    return request
+  })
+
 describe('images in notes', () => {
+  it('a pasted image file that cannot be stored goes in inline, and is never lost', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const note = makeNote({ msg: 'text' })
+    const app = await boot([note], { beforeImport: blockedDatabase })
+
+    const event = pasteFiles(app, note.id, [pngFile()])
+    expect(event.defaultPrevented).toBe(true)
+    await app.waitFor(() => stored(app, note.id).msg.includes('<img'))
+
+    expect(stored(app, note.id).msg).toBe(`text<img src="${PNG_DATA_URL}">`)
+    expect(editorOf(app, note.id).querySelector('img').getAttribute('src')).toBe(PNG_DATA_URL)
+  })
+
   it('pasting an image file stores it and references it', async () => {
     const note = makeNote({ msg: 'text' })
     const app = await boot([note])
@@ -496,6 +518,22 @@ describe('images through sync', () => {
     expect(stored(app, note.id)).toEqual(note)
   })
 
+  it('a note whose images cannot be read is kept for the next push, and the others are sent', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const plain = makeNote({ msg: 'plain', updatedAt: NOW - 600e3 })
+    const withImage = makeNote({ msg: 'see <img data-img="h1">', updatedAt: NOW - 300e3 })
+    const app = await boot([plain, withImage], {
+      localStorage: { config: SYNC_CONFIG, last_clear_trash: NOW, push_date: NOW - 3600e3, pull_date: NOW },
+      beforeImport: blockedDatabase,
+    })
+    await app.waitFor(() => posts(app).length > 0)
+
+    expect(posts(app)[0].body.notes.map((note) => note.id)).toEqual([plain.id])
+    expect(app.ls('push_date')).toBeLessThan(withImage.updatedAt)
+    expect(app.ls('push_date')).toBeGreaterThanOrEqual(NOW - 3600e3)
+  })
+
   it('pull extracts inline images', async () => {
     const remote = makeNote({ msg: `x<img src="${PNG_DATA_URL}">`, updatedAt: NOW - 60e3 })
     const hash = await sha256(new Blob([bytesOf(PNG_BASE64)]))
@@ -526,7 +564,7 @@ describe('images through sync', () => {
     expect(app.images.has(hash)).toBe(true)
   })
 
-  it('incoming note from another tab loads its image before rendering', async () => {
+  it('incoming note from another tab renders at once, and its image attaches once read', async () => {
     const blob = new window.Blob(['img-bytes'], { type: 'image/png' })
     const app = await boot([makeNote()], { images: { h9: { blob, at: 1 } } })
     await app.advance(500)
@@ -534,21 +572,72 @@ describe('images through sync', () => {
     const other = makeNote({ id: '9000', msg: '<img data-img="h9">', updatedAt: NOW })
     app.chrome.simulateExternalChange({ note_9000: { newValue: other } })
 
-    // The first render that shows the note already has the image.
-    let firstSrc
-    const observer = new window.MutationObserver(() => {
-      const img = app.noteEl('9000')?.querySelector('img')
-      if (img && firstSrc === undefined) {
-        firstSrc = img.getAttribute('src')
-      }
-    })
-    observer.observe(document.querySelector('#note_box'), { childList: true, subtree: true })
-    await app.advance(500)
-    observer.disconnect()
+    // Rendered in the same task as the change: the board never shows the old memory.
+    expect(app.renderedNoteIds()).toContain('9000')
 
-    expect(app.objectUrls.get(firstSrc)).toBe(blob)
+    await app.advance(500)
     const img = editorOf(app, '9000').querySelector('img')
     expect(app.objectUrls.get(img.getAttribute('src'))).toBe(blob)
+  })
+
+  // IndexedDB never opens: every image read waits for good.
+  const stuckDatabase = () => vi.spyOn(indexedDB, 'open').mockImplementation(() => ({}))
+
+  it('a change from another tab is shown at once while its images are read, and typing edits it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const note = makeNote({ msg: 'old' })
+    const app = await boot([note], { beforeImport: stuckDatabase })
+    await app.advance(500)
+
+    const newer = { ...note, msg: 'new <img data-img="h9">', updatedAt: NOW }
+    app.chrome.storage.local.data[`note_${note.id}`] = newer
+    app.chrome.simulateExternalChange({ [`note_${note.id}`]: { newValue: newer } })
+    await app.flush()
+
+    expect(editorOf(app, note.id).innerHTML).toBe('new <img data-img="h9">')
+
+    await app.typeInNote(note.id, `${editorOf(app, note.id).innerHTML} more`)
+    expect(stored(app, note.id).msg).toBe('new <img data-img="h9"> more')
+  })
+
+  it('a pulled note is shown at once while its images are read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const note = makeNote({ msg: 'old' })
+    const pulled = { ...note, msg: 'pulled <img data-img="h9">', updatedAt: NOW - 1000 }
+    const app = await boot([note], {
+      localStorage: { config: SYNC_CONFIG, last_clear_trash: NOW, push_date: NOW, pull_date: NOW - 3600e3 },
+      fetch: { GET: { data: [{ raw: pulled }] } },
+      beforeImport: stuckDatabase,
+    })
+
+    expect(editorOf(app, note.id).innerHTML).toBe('pulled <img data-img="h9">')
+    expect(stored(app, note.id)).toEqual(pulled)
+  })
+
+  it('typing in, grabbing, marking or removing a note no longer in memory does nothing', async () => {
+    const note = makeNote()
+    const app = await boot([note])
+    // What a render left behind for a note that has since left memory.
+    const stray = document.createElement('div')
+    stray.id = 'noteid_4242'
+    stray.innerHTML = `
+      <div class="note-controls" note-move-id="4242">
+        <div class="note-remove" click-emit="note_remove:4242">x</div>
+      </div>
+      <div class="note-rainbow"><div click-emit="note_mark:4242,primary"></div></div>
+      <div class="note-editor" contenteditable="true" note-editor-id="4242">x</div>`
+    document.querySelector('#note_box').appendChild(stray)
+
+    await app.typeInNote('4242', 'typed')
+    await app.mouse('mousedown', '[note-editor-id="4242"]')
+    await app.mouse('mousedown', '[note-move-id="4242"]')
+    await app.mouse('mouseup')
+    await app.click('[click-emit="note_mark:4242,primary"]')
+    await app.click('[click-emit="note_remove:4242"]')
+    await app.advance(1000)
+
+    expect(app.storedNotes().map((n) => n.id)).toEqual([note.id])
+    expect(stored(app, note.id)).toEqual(note)
   })
 
   it('an inline image from another tab is shown and kept, not extracted in memory', async () => {
@@ -636,6 +725,22 @@ describe('image gc', () => {
     await app.advance(10000)
 
     expect(app.images.has(hash)).toBe(true)
+  })
+
+  it('an image stored again while gc runs survives', async () => {
+    const app = await bootGc([makeNote()], { old: { blob: blob(), at: OLD } })
+    const map = app.images
+    const values = map.values.bind(map)
+
+    // Another tab pastes the image again right after gc listed the stored images: its `at` is refreshed.
+    map.values = () => {
+      const listed = values()
+      queueMicrotask(() => map.set('old', { ...map.get('old'), at: Date.now() }))
+      return listed
+    }
+    await app.advance(10000)
+
+    expect(app.images.has('old')).toBe(true)
   })
 
   it('gc runs at most once per cooldown', async () => {

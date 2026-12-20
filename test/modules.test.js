@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { bootApp, stubFilePicker } from './helpers/bootApp'
 import { cloneReads } from './helpers/fakeIndexedDB'
@@ -236,6 +238,75 @@ describe('wallpaper', () => {
       expect(data.wallpaper_videos_0).toBeUndefined()
       expect(errors).toHaveBeenCalledTimes(1)
     })
+
+    // Another tab (or this one) writes the metadata right after the boot read, before the migration writes.
+    const writeAfterBootRead = (change) => (chrome) => {
+      const { local } = chrome.storage
+      const get = local.get
+      let first = true
+
+      local.get = (...args) => {
+        const result = get(...args)
+
+        if (first) {
+          first = false
+          change(local.data)
+        }
+
+        return result
+      }
+    }
+
+    it('a migration keeps what was written since the boot read and changes only the slots it migrates', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const local = legacyLocal()
+      // A corrupt slot: it stays legacy, so the background migration runs on every boot.
+      local.wallpapers[4] = { url: 'data:image/png;base64,%%%', video: 4 }
+      local.wallpaper_videos_4 = dataUrlOf(video, 'video/mp4')
+      const app = await bootApp({
+        localStorage: { wallpapers: [W0] },
+        chromeLocal: local,
+        beforeImport: writeAfterBootRead((data) => {
+          data.wallpapers[5] = { ...data.wallpapers[5], active: true }
+          // Slot 1 changed too: it stays as it is now, legacy video index included, and keeps its video key.
+          data.wallpapers[1] = { ...data.wallpapers[1], active: true }
+        }),
+      })
+      await app.flush()
+      const data = app.chrome.storage.local.data
+
+      expect(data.wallpapers[5]).toEqual({ ...PLACEHOLDER_META, active: true })
+      expect(data.wallpapers[1]).toEqual({ url: 'img/w1.jpg', video: 1, active: true })
+      expect(data.wallpaper_videos_1).toBe('video/w1.mp4')
+      expect(data.wallpapers[3]).toEqual({ media: true, editbale: true, active: true })
+      expect(data.wallpapers[0]).toEqual({ url: 'img/w0.jpg', video: 'video/w0.mp4', active: true })
+      expect(data.wallpaper_videos_0).toBeUndefined()
+      expect(data.wallpaper_videos_3).toBeUndefined()
+      expect(data.wallpaper_videos_4).toBe(local.wallpaper_videos_4)
+    })
+
+    it('a migration does not overwrite media uploaded to the slot since the boot read', async () => {
+      const upload = new window.Blob(['new'], { type: 'image/png' })
+      const app = await bootApp({
+        localStorage: { wallpapers: [W0] },
+        chromeLocal: legacyLocal(),
+        media: {},
+        beforeImport: writeAfterBootRead((data) => {
+          // What an upload writes: its media first, then its metadata.
+          indexedDB.stores.sein.media.set(3, { image: upload, video: null, rev: 'new' })
+          data.wallpapers[3] = { media: true, editbale: true, active: true, rev: 'new' }
+        }),
+      })
+      await app.flush()
+
+      expect(app.idb.get(3).image).toBe(upload)
+      expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({
+        media: true,
+        editbale: true,
+        active: true,
+        rev: 'new',
+      })
+    })
   })
 })
 
@@ -298,6 +369,25 @@ describe('bookmark', () => {
 
     expect(document.querySelector('#bookmark_bar a[href="https://d.test/"]')).not.toBeNull()
     expect(labels()).toEqual(['Most visited', 'Bookmarks bar', 'tools'])
+  })
+
+  // jsdom does no layout or hit testing: the stacking is read from the stylesheet. #r_snack comes before #note_box in
+  // the page, so at the same stack level the notes are painted (and hit) above it.
+  it('the hover strip at the right edge stays below the notes until the bar opens', async () => {
+    await boot()
+    const style = document.createElement('style')
+    style.textContent = readFileSync(resolve(process.cwd(), 'app/css/index.css'), 'utf8')
+    document.head.appendChild(style)
+    const rules = [...style.sheet.cssRules]
+    style.remove()
+    const zIndex = (selector) => rules.find((rule) => rule.selectorText === selector)?.style.zIndex ?? ''
+    const level = (selector) => (['', 'auto'].includes(zIndex(selector)) ? 0 : +zIndex(selector))
+
+    expect(level('#r_snack')).toBeLessThanOrEqual(level('.note'))
+    expect(level('#r_snack:hover')).toBeGreaterThan(level('.note:hover'))
+    expect(document.querySelector('#r_snack').compareDocumentPosition(document.querySelector('#note_box'))).toBe(
+      window.Node.DOCUMENT_POSITION_FOLLOWING,
+    )
   })
 })
 
@@ -715,6 +805,115 @@ describe('setting', () => {
 
     expect(app.idb.get(2).video).toBeNull()
   })
+
+  it.each([
+    ['percent-encoded UTF-8', 'data:image/svg+xml,%3Csvg%3E%E2%82%AC%3C%2Fsvg%3E', '<svg>€</svg>'],
+    ['a raw non-ASCII character', 'data:image/svg+xml,<svg>é</svg>', '<svg>é</svg>'],
+    ['a % that starts no escape', 'data:image/svg+xml,100%;50%zz', '100%;50%zz'],
+  ])('restore decodes a data URL that is not base64, with %s', async (_, dataUrl, text) => {
+    const app = await bootApp()
+
+    await restore(app, { storage: {}, media: { 2: { image: dataUrl, video: null } } })
+
+    expect(window.alert).toHaveBeenCalledWith('Restore completed')
+    expect(app.idb.get(2).image.type).toBe('image/svg+xml')
+    expect([...(await bytesOf(app.idb.get(2).image))]).toEqual([...new TextEncoder().encode(text)])
+  })
+
+  const blockDatabase = () =>
+    vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+      const request = {}
+      queueMicrotask(() => request.onblocked?.({ target: request }))
+      return request
+    })
+
+  it('restore with IndexedDB failing keeps the current notes', async () => {
+    const note = makeNote()
+    const app = await bootApp({ chromeLocal: { [`note_${note.id}`]: note } })
+    blockDatabase()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await restore(app, BACKUP_FIXTURE)
+
+    expect(window.alert).toHaveBeenCalledWith('Restore failed')
+    expect(app.chrome.storage.local.data[`note_${note.id}`]).toEqual(note)
+  })
+
+  it('a restore that fails writing the notes keeps the current notes and their images', async () => {
+    const image = new window.Blob(['x'], { type: 'image/png' })
+    const note = makeNote({ msg: '<img data-img="h1">' })
+    const app = await bootApp({ chromeLocal: { [`note_${note.id}`]: note }, images: { h1: { blob: image, at: 1 } } })
+    vi.spyOn(app.chrome.storage.local, 'set').mockRejectedValue(new Error('quota'))
+
+    await restore(app, BACKUP_FIXTURE)
+
+    expect(window.alert).toHaveBeenCalledWith('Restore failed')
+    expect(app.chrome.storage.local.data[`note_${note.id}`]).toEqual(note)
+    expect(app.images.get('h1').blob).toBe(image)
+  })
+
+  const captureBackup = () => {
+    const backup = { blob: null }
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      backup.blob = b
+      return 'blob:backup'
+    })
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    return backup
+  }
+
+  it('backup with IndexedDB failing still saves the notes and settings, and says what it left out', async () => {
+    const note = makeNote()
+    const app = await bootApp({ chromeLocal: { [`note_${note.id}`]: note } })
+    blockDatabase()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const backup = captureBackup()
+
+    await app.click('[click-emit="setting_backup"]')
+    await app.waitFor(() => backup.blob)
+
+    const data = JSON.parse(await backup.blob.text())
+    expect(data.local[`note_${note.id}`]).toEqual(note)
+    expect(data.storage.config).toBe(window.localStorage.config)
+    expect(data.media).toBeUndefined()
+    expect(data.images).toBeUndefined()
+    expect(data.missing).toEqual(['media', 'images'])
+    expect(window.alert).toHaveBeenCalledWith(expect.stringMatching(/wallpaper/i))
+  })
+
+  it('restore of a backup that left out the media and images keeps the current ones', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const app = await bootApp({ media: { 3: { image, video: null } }, images: { h1: { blob: image, at: 1 } } })
+
+    await restore(app, { ...BACKUP_FIXTURE, missing: ['media', 'images'] })
+
+    expect(window.alert).toHaveBeenCalledWith('Restore completed')
+    expect(app.idb.get(3).image).toBe(image)
+    expect(app.images.get('h1').blob).toBe(image)
+  })
+
+  it.each([
+    ['with its close event', true],
+    ['without its close event', false],
+  ])('a database connection the browser closed is opened again (%s)', async (_, fire) => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const slot = { media: true, editbale: true, active: true }
+    const app = await bootApp({
+      chromeLocal: { wallpapers: [...DEFAULT_META, slot, ...Array(8).fill(PLACEHOLDER_META)] },
+      localStorage: { wallpapers: [{ slot: 3, ...slot }] },
+      media: { 3: { image, video: null } },
+    })
+    expect(app.indexedDB.connections).toHaveLength(1)
+
+    app.indexedDB.closeAbnormally(app.indexedDB.connections[0], fire)
+    await app.click('#btn_settings')
+
+    const preview = document.querySelectorAll('.settings-wall-pre')[3]
+    const url = preview.style.backgroundImage.match(/url\("?([^")]+)"?\)/)[1]
+    expect(app.objectUrls.get(url)).toBe(image)
+    expect(app.indexedDB.connections).toHaveLength(2)
+  })
 })
 
 describe('click emitter', () => {
@@ -997,6 +1196,154 @@ describe('wallpaper images are fitted to the maximized window', () => {
     expect(app.idb.get(3).image).toBe(original)
   })
 
+  // Image files built byte by byte: a WebP is RIFF chunks (little endian sizes), a PNG is chunks after its signature
+  // (big endian lengths).
+  const ascii = (text) => [...text].map((c) => c.charCodeAt(0))
+  const u32le = (n) => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255]
+  const u32be = (n) => u32le(n).reverse()
+  const webpChunk = (type, data) => [...ascii(type), ...u32le(data.length), ...data, ...(data.length % 2 ? [0] : [])]
+  const webp = (...chunks) => {
+    const body = [...ascii('WEBP'), ...chunks.flat()]
+    return [...ascii('RIFF'), ...u32le(body.length), ...body]
+  }
+  const pngChunk = (type, data) => [...u32be(data.length), ...ascii(type), ...data, 0, 0, 0, 0]
+  const png = (...chunks) => [137, 80, 78, 71, 13, 10, 26, 10, ...pngChunk('IHDR', Array(13).fill(0)), ...chunks.flat()]
+  const fileOf = (bytes, type) => {
+    const blob = new window.Blob([new window.Uint8Array(bytes)], { type })
+    blob.dims = { width: 4000, height: 2000 }
+    return blob
+  }
+
+  const ANIMATED = [
+    ['an animated WebP (VP8X flag)', webp(webpChunk('VP8X', [2, 0, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/webp'],
+    [
+      'an animated WebP (ANIM chunk)',
+      webp(webpChunk('VP8X', Array(10).fill(0)), webpChunk('ICCP', [1, 2, 3]), webpChunk('ANIM', Array(6).fill(0))),
+      'image/webp',
+    ],
+    [
+      'an APNG',
+      png(pngChunk('tEXt', [1, 2, 3]), pngChunk('acTL', Array(8).fill(0)), pngChunk('IDAT', [0])),
+      'image/png',
+    ],
+    ['an APNG named as something else', png(pngChunk('acTL', Array(8).fill(0)), pngChunk('IDAT', [0])), 'image/jpeg'],
+    ['an AVIF', [0, 0, 0, 28, ...ascii('ftypavif')], 'image/avif'],
+  ]
+
+  it.each(ANIMATED)('uploaded %s is stored as it is', async (_, bytes, type) => {
+    stubImaging()
+    const decode = vi.fn(async (blob) => ({ ...blob.dims, close() {} }))
+    vi.stubGlobal('createImageBitmap', decode)
+    const app = await bootApp()
+    const file = fileOf(bytes, type)
+
+    await upload(app, file)
+
+    expect(decode).not.toHaveBeenCalled()
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('kept')
+  })
+
+  it.each(ANIMATED)('an existing slot holding %s is marked kept, never converted', async (_, bytes, type) => {
+    stubImaging()
+    const original = fileOf(bytes, type)
+    const app = await bootApp(seeded(original))
+
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].fit === 'kept')
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(original)
+  })
+
+  it.each([
+    ['a still WebP', webp(webpChunk('VP8 ', Array(10).fill(0))), 'image/webp'],
+    ['a still WebP with VP8X', webp(webpChunk('VP8X', Array(10).fill(0)), webpChunk('VP8 ', [0])), 'image/webp'],
+    ['a PNG with acTL after its IDAT', png(pngChunk('IDAT', [0]), pngChunk('acTL', Array(8).fill(0))), 'image/png'],
+  ])('uploaded %s is converted', async (_, bytes, type) => {
+    stubImaging()
+    const app = await bootApp()
+
+    await upload(app, fileOf(bytes, type))
+
+    expect(draws).toHaveLength(1)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('1920x1040')
+  })
+
+  // devicePixelRatio is the screen's scale times the page zoom: the zoom is divided out.
+  it.each([
+    ['a 2x screen at 50% zoom', 1, 0.5, [3840, 2080]],
+    ['a 1x screen at 200% zoom', 2, 2, [1920, 1040]],
+    ['a 1x screen at 80% zoom', 0.8, 0.8, [1920, 1040]],
+    ['a 2x screen at 100% zoom', 2, 1, [3840, 2080]],
+  ])('the target is the native pixels of %s', async (_, ratio, zoom, [w, h]) => {
+    stubImaging({ ratio })
+    const app = await bootApp()
+    app.chrome.fixtures.zoom = zoom
+
+    await upload(app, imageOf(8000, 4000))
+
+    const [, , , , , , , dw, dh] = draws.at(-1).args
+    expect([dw, dh]).toEqual([w, h])
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe(`${w}x${h}`)
+  })
+
+  // Without chrome.tabs.getZoom: outerWidth / innerWidth, when it is close to one of Chrome's zoom levels.
+  it.each([
+    ['at 100%', 1920, 1920, 2, [3840, 2080]],
+    ['at 50%', 960, 1920, 1, [3840, 2080]],
+  ])('without the tabs API the zoom comes from the window size %s', async (_, outer, inner, ratio, [w, h]) => {
+    stubImaging({ ratio })
+    vi.stubGlobal('outerWidth', outer)
+    vi.stubGlobal('innerWidth', inner)
+    const app = await bootApp()
+    delete app.chrome.tabs
+
+    await upload(app, imageOf(8000, 4000))
+
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe(`${w}x${h}`)
+  })
+
+  // No tabs API, and a window ratio between two zoom levels (as with a docked DevTools).
+  const unknownZoom = (chrome) => {
+    delete chrome.tabs
+    vi.stubGlobal('outerWidth', 1370)
+    vi.stubGlobal('innerWidth', 1000)
+  }
+
+  it('an upload whose page zoom is unknown stores the original, for a later boot to convert', async () => {
+    stubImaging({ ratio: 2 })
+    const app = await bootApp()
+    unknownZoom(app.chrome)
+    const file = imageOf(4000, 2000)
+
+    await upload(app, file)
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+  })
+
+  it('no background conversion runs while the page zoom is unknown', async () => {
+    stubImaging({ ratio: 2 })
+    const original = imageOf(4000, 2000)
+    const app = await bootApp({ ...seeded(original), beforeImport: unknownZoom })
+    await app.advance(1000)
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(original)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+  })
+
+  it('an upload stores its rev with its media', async () => {
+    stubImaging()
+    const app = await bootApp()
+
+    await upload(app, imageOf(4000, 2000))
+
+    expect(app.idb.get(3).rev).toEqual(expect.any(String))
+    expect(app.idb.get(3).rev).toBe(app.chrome.storage.local.data.wallpapers[3].rev)
+  })
+
   it('an existing slot that already fits is marked kept and not rewritten', async () => {
     stubImaging()
     const original = imageOf(1280, 720)
@@ -1094,11 +1441,23 @@ describe('wallpaper images are fitted to the maximized window', () => {
       return app
     }
 
-    // What an upload does: new media and a new rev, here with an image of the same size and type as the old one.
+    // What an upload does: new media and a new rev (in the media and the metadata), here with an image of the same size
+    // and type as the old one.
     const reupload = (app, replacement) => {
-      app.idb.set(3, { image: replacement, video: null })
+      app.idb.set(3, { image: replacement, video: null, rev: 'new' })
       app.chrome.storage.local.data.wallpapers[3] = { media: true, editbale: true, active: true, rev: 'new' }
     }
+
+    // An upload writes its media first and its metadata after: here the converted image would land in between.
+    it('keeps an upload whose media is written before the converted image and its metadata after', async () => {
+      const replacement = new window.Blob(['original'], { type: 'image/png' })
+      const app = await run((app) => app.idb.set(3, { image: replacement, video: null, rev: 'new' }))
+      app.chrome.storage.local.data.wallpapers[3] = { media: true, editbale: true, active: true, rev: 'new' }
+      await app.flush()
+
+      expect(app.idb.get(3).image).toBe(replacement)
+      expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+    })
 
     it('keeps a re-uploaded image and its metadata', async () => {
       const replacement = new window.Blob(['original'], { type: 'image/png' })

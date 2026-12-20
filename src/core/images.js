@@ -63,14 +63,41 @@ const images = {
     return new Map(keys.result.map((key, i) => [key, values.result[i]]))
   },
 
-  async remove(hashes) {
+  // Delete each of `hashes` still stored before `before`: each record is read again in the deleting transaction, so
+  // one stored again meanwhile (its `at` refreshed, here or in another tab) stays.
+  async removeStale(hashes, before) {
     if (hashes.length) {
-      await run('readwrite', (store) => hashes.map((hash) => store.delete(hash)))
+      await run('readwrite', (store) =>
+        hashes.map((hash) => {
+          const request = store.get(hash)
+
+          request.onsuccess = () => {
+            if (request.result && !(request.result.at >= before)) {
+              store.delete(hash)
+            }
+          }
+
+          return request
+        }),
+      )
     }
   },
 
-  async clear() {
-    await run('readwrite', (store) => [store.clear()])
+  // Delete every image but `keep` (a Set of hashes), in one transaction.
+  async retain(keep) {
+    await run('readwrite', (store) => {
+      const request = store.getAllKeys()
+
+      request.onsuccess = () => {
+        for (const hash of request.result) {
+          if (!keep.has(hash)) {
+            store.delete(hash)
+          }
+        }
+      }
+
+      return [request]
+    })
   },
 }
 

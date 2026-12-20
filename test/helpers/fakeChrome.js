@@ -6,6 +6,13 @@ const createEvent = () => {
   return {
     listeners,
     addListener: (fn) => listeners.push(fn),
+    removeListener(fn) {
+      const index = listeners.indexOf(fn)
+
+      if (index >= 0) {
+        listeners.splice(index, 1)
+      }
+    },
   }
 }
 
@@ -24,7 +31,7 @@ export const createFakeChrome = ({
   const reads = []
 
   const notifyChanged = (changes, namespace) => {
-    for (const fn of onChanged.listeners) {
+    for (const fn of [...onChanged.listeners]) {
       fn(changes, namespace)
     }
   }
@@ -168,8 +175,14 @@ export const createFakeChrome = ({
       getURL: (path) => `chrome-extension://test${path}`,
     },
 
-    // Mutable so a test can change what topSites / getTree return later.
-    fixtures: { topSites, bookmarkTree },
+    // The page's own tab, and its zoom factor (fixtures.zoom).
+    tabs: {
+      getCurrent: (cb) => answer(cb, { id: 7 }),
+      getZoom: (tabId, cb) => answer(cb, fake.fixtures.zoom),
+    },
+
+    // Mutable so a test can change what topSites / getTree / getZoom return later.
+    fixtures: { topSites, bookmarkTree, zoom: 1 },
   }
 
   return fake

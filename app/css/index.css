@@ -64,7 +64,10 @@ body {
 /*Bookmark Bar*/
 
 /* --edge: width of the invisible hover strip at the right edge. The transparent padding covers it, so
-   the bar itself stays off screen until hover, then slides in to the same place as before. */
+   the bar itself stays off screen until hover, then slides in to the same place as before.
+   At rest the strip is stacked below the notes (same level, earlier in the page), so a note under it can still be
+   grabbed and resized, and only the part of the strip no note covers opens the bar. Open, the bar comes above the
+   notes, and stays above them until it has slid out (the z-index changes after the transform). */
 #r_snack {
   --edge: 50px;
   overflow-y: auto;
@@ -73,12 +76,14 @@ body {
   top: 0;
   left: calc(100% - var(--edge));
   height: 100vh;
-  transition: transform 0.3s ease-in-out;
-  z-index: 11;
+  transition: transform 0.3s ease-in-out, z-index 0s linear 0.3s;
+  z-index: 0;
 }
 
 #r_snack:hover {
   transform: translateX(calc(-100% + var(--edge)));
+  transition: transform 0.3s ease-in-out, z-index 0s;
+  z-index: 11;
 }
 
 #r_snack:hover + #menu_float {

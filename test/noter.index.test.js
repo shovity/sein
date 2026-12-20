@@ -487,3 +487,91 @@ describe('notes index', () => {
     expect(app.chrome.storage.local.reads.filter((read) => read.keys === null)).toEqual([])
   })
 })
+
+describe('changes other tabs make while boot reads', () => {
+  // Another tab writes right after the head script started the boot read, before the noter listens for changes.
+  const writeDuringBootRead = (changes) => (chrome) => {
+    const { local } = chrome.storage
+    const get = local.get
+    let first = true
+
+    local.get = (...args) => {
+      const result = get(...args)
+
+      if (first) {
+        first = false
+
+        for (const [key, value] of Object.entries(changes)) {
+          if (value === undefined) {
+            delete local.data[key]
+          } else {
+            local.data[key] = value
+          }
+        }
+
+        chrome.simulateExternalChange(
+          Object.fromEntries(Object.entries(changes).map(([key, newValue]) => [key, { newValue }])),
+        )
+      }
+
+      return result
+    }
+  }
+
+  it.each([
+    ['with an index', true],
+    ['without an index', false],
+  ])('are not missed (%s)', async (_, index) => {
+    const edited = makeNote({ msg: 'old' })
+    const removed = makeNote({ msg: 'removed elsewhere' })
+    const newer = { ...edited, msg: 'newer', updatedAt: NOW }
+    const created = makeNote({ msg: 'created elsewhere', updatedAt: NOW })
+    const app = await boot({
+      notes: [edited, removed],
+      index,
+      beforeImport: writeDuringBootRead({
+        [`note_${edited.id}`]: newer,
+        [`note_${created.id}`]: created,
+        [`note_${removed.id}`]: undefined,
+      }),
+    })
+    await app.advance(1000)
+
+    expect(app.renderedNoteIds().sort()).toEqual([edited.id, created.id].sort())
+    expect(app.noteEl(edited.id).querySelector('.note-editor').innerHTML).toBe('newer')
+
+    // Typing edits the newer copy, never the one the boot read.
+    await app.typeInNote(edited.id, 'newer!')
+    expect(app.chrome.storage.local.data[`note_${edited.id}`].msg).toBe('newer!')
+    expect(app.chrome.storage.local.data[`note_${created.id}`]).toEqual(created)
+    expect(app.chrome.storage.local.data[`note_${removed.id}`]).toBeUndefined()
+  })
+})
+
+describe('pull with a failing write', () => {
+  it('shows and keeps the pulled notes of this tab when the unloaded ones cannot be written', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    holdIdle()
+    const shown = makeNote({ workspace: 0, msg: 'old' })
+    const away = makeNote({ workspace: 1, msg: 'away' })
+    const pulledShown = { ...shown, msg: 'pulled', updatedAt: NOW - 1000 }
+    const pulledAway = { ...away, msg: 'pulled away', updatedAt: NOW - 1000 }
+    const app = await boot({
+      notes: [shown, away],
+      localStorage: { config: SYNC_CONFIG, push_date: NOW, pull_date: NOW - 3600e3 },
+      fetch: { GET: { data: [{ raw: pulledShown }, { raw: pulledAway }] } },
+      beforeImport: (chrome) => {
+        const { local } = chrome.storage
+        const set = local.set
+        local.set = (items, cb) => (`note_${away.id}` in items ? Promise.reject(new Error('quota')) : set(items, cb))
+      },
+    })
+    await app.advance(100)
+
+    expect(app.noteEl(shown.id).querySelector('.note-editor').innerHTML).toBe('pulled')
+    expect(app.chrome.storage.local.data[`note_${shown.id}`]).toEqual(pulledShown)
+    expect(app.chrome.storage.local.data[`note_${away.id}`]).toEqual(away)
+    // The next pull brings them again.
+    expect(app.ls('pull_date')).toBe(NOW - 3600e3)
+  })
+})

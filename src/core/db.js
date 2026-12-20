@@ -8,6 +8,16 @@ const VERSION = 2
 const STORES = ['media', 'images']
 
 let opening = null
+// The connection `opening` resolved to, once it has.
+let connection = null
+
+// Drop a connection that can no longer be used: the next call opens a new one.
+const forget = (db) => {
+  if (connection === db) {
+    connection = null
+    opening = null
+  }
+}
 
 const open = () => {
   opening ??= new Promise((resolve, reject) => {
@@ -34,11 +44,16 @@ const open = () => {
 
       settled = true
 
+      connection = db
+
       // Let a newer version open: this tab opens it again on its next call.
       db.onversionchange = () => {
         db.close()
-        opening = null
+        forget(db)
       }
+
+      // Closed by the browser (storage cleared, disk error): this tab opens it again on its next call.
+      db.onclose = () => forget(db)
 
       resolve(db)
     }
@@ -66,11 +81,23 @@ const open = () => {
 
 // Run `work(store)` in one transaction on `name`; resolve with what it returns (its requests) once the transaction
 // completes. `work` must make at least one request: a transaction with none never completes.
-const run = async (name, mode, work) => {
+// A connection closed without its `close` event reaching this tab throws InvalidStateError: it is opened again, once.
+const run = async (name, mode, work, retry = true) => {
   const db = await open()
+  let tx
+
+  try {
+    tx = db.transaction(name, mode)
+  } catch (error) {
+    if (!retry || error?.name !== 'InvalidStateError') {
+      throw error
+    }
+
+    forget(db)
+    return run(name, mode, work, false)
+  }
 
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(name, mode)
     const requests = work(tx.objectStore(name))
 
     tx.oncomplete = () => resolve(requests)

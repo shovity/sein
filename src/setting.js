@@ -1,12 +1,13 @@
 import storage from './core/storage'
 import event from './core/event'
-import noter from './noter'
+import noter, { LEGACY_MIGRATED } from './noter'
 import wallpaper from './wallpaper'
 import media from './core/media'
 import images from './core/images'
 import logger from './core/logger'
 import fitImage, {
   targetSize,
+  pageZoom,
   isValidSize,
   canFitBlob,
   fitKey,
@@ -110,13 +111,14 @@ setting.toggle = (state = !setting.isOpen) => {
 // `fit` ('<w>x<h>') marks an image already cropped and compressed to that size; 'kept' and 'failed' mark an original
 // that stays as it is.
 const saveWallpaper = async (index, value, preview, fit) => {
-  await media.put(index, value)
+  // `rev` stamps this upload, in the media and the metadata: a background conversion of the previous image checks it
+  // before it writes.
+  const rev = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+
+  await media.put(index, { ...value, rev })
 
   const { wallpapers } = await chrome.storage.local.get('wallpapers')
   const { active } = wallpapers[index]
-
-  // `rev` stamps this upload: a background conversion of the previous image checks it before it writes.
-  const rev = `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   wallpapers[index] = {
     media: true,
@@ -176,24 +178,59 @@ const videoPoster = (file, size) =>
 event.on('setting_close', () => setting.toggle(false))
 event.on('setting_open', () => setting.toggle(true))
 
-event.on('setting_backup', async () => {
-  const slots = {}
+// The wallpaper media and the note images as data URLs, or null when IndexedDB cannot be read.
+const backupMedia = async () => {
+  try {
+    const slots = {}
 
-  for (const [slot, { image, video }] of await media.all()) {
-    slots[slot] = { image: await blobToDataUrl(image), video: video ? await blobToDataUrl(video) : null }
+    for (const [slot, { image, video }] of await media.all()) {
+      slots[slot] = { image: await blobToDataUrl(image), video: video ? await blobToDataUrl(video) : null }
+    }
+
+    return slots
+  } catch (error) {
+    logger.error('Backup: wallpapers could not be read', error)
+    return null
   }
+}
 
-  const noteImages = {}
+const backupImages = async () => {
+  try {
+    const noteImages = {}
 
-  for (const [hash, { blob }] of await images.all()) {
-    noteImages[hash] = await blobToDataUrl(blob)
+    for (const [hash, { blob }] of await images.all()) {
+      noteImages[hash] = await blobToDataUrl(blob)
+    }
+
+    return noteImages
+  } catch (error) {
+    logger.error('Backup: note images could not be read', error)
+    return null
+  }
+}
+
+const MISSING_NAMES = { media: 'the wallpapers', images: 'the note images' }
+
+// What IndexedDB cannot give is left out of the file and listed in `missing`: a restore of it then keeps what is there.
+event.on('setting_backup', async () => {
+  const slots = await backupMedia()
+  const noteImages = await backupImages()
+  const missing = [...(slots ? [] : ['media']), ...(noteImages ? [] : ['images'])]
+  let local
+
+  try {
+    local = await chrome.storage.local.get()
+  } catch (error) {
+    logger.error('Backup failed', error)
+    return window.alert('Backup failed')
   }
 
   const data = {
-    local: await chrome.storage.local.get(),
+    local,
     storage: Object.fromEntries(Object.entries(window.localStorage).filter(notIndex)),
-    media: slots,
-    images: noteImages,
+    ...(slots && { media: slots }),
+    ...(noteImages && { images: noteImages }),
+    ...(missing.length && { missing }),
   }
 
   const blob = new Blob([JSON.stringify(data)], { type: 'text/plain' })
@@ -205,6 +242,12 @@ event.on('setting_backup', async () => {
 
   anchor.click()
   URL.revokeObjectURL(url)
+
+  if (missing.length) {
+    window.alert(
+      `Backup saved without ${missing.map((name) => MISSING_NAMES[name]).join(' and ')}: they could not be read`,
+    )
+  }
 })
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -213,7 +256,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 // (or a data URL is corrupt), so a bad file never wipes the current data.
 const parseBackup = (text) => {
   try {
-    const { local, storage, notes, media: slots, images: noteImages } = JSON.parse(text)
+    const { local, storage, notes, media: slots, images: noteImages, missing = [] } = JSON.parse(text)
 
     if (!isObject(local) && !isObject(storage) && !Array.isArray(notes)) {
       return null
@@ -228,6 +271,10 @@ const parseBackup = (text) => {
     }
 
     if ((slots !== undefined && !isObject(slots)) || (noteImages !== undefined && !isObject(noteImages))) {
+      return null
+    }
+
+    if (!Array.isArray(missing)) {
       return null
     }
 
@@ -247,7 +294,11 @@ const parseBackup = (text) => {
       return [hash, dataUrlToBlob(dataUrl)]
     })
 
-    return { local, storage, notes, blobs, imageBlobs, hasMedia: slots !== undefined }
+    // A backup that could not read them (see setting_backup) leaves the current media and images alone.
+    const keepsMedia = missing.includes('media')
+    const keepsImages = missing.includes('images')
+
+    return { local, storage, notes, blobs, imageBlobs, hasMedia: slots !== undefined, keepsMedia, keepsImages }
   } catch (error) {
     logger.error('Invalid backup file', error)
     return null
@@ -262,31 +313,61 @@ event.on('setting_restore', () => {
       return window.alert('Invalid backup file')
     }
 
-    const { local, storage, notes, blobs, imageBlobs, hasMedia } = backup
+    const { local, storage, notes, blobs, imageBlobs, hasMedia, keepsMedia, keepsImages } = backup
+
+    // Restore replaces everything, in an order where a step that fails leaves the current notes in place: IndexedDB
+    // first (it is the store most likely to fail), then the backup's keys, and only then the removal of what the
+    // backup does not have. When the backup carries wallpaper data, the wallpapers go too; a notes-only backup leaves
+    // them alone.
+    const replacesWallpapers = Boolean(local || hasMedia)
+    const restoredImages = new Set()
 
     try {
-      // Restore replaces everything: drop notes (new and legacy format) first, and, when the backup carries
-      // wallpaper data, the legacy videos and the media. A notes-only backup leaves the wallpapers alone.
-      const replacesMedia = Boolean(local || hasMedia)
-      const stale = Object.keys(await chrome.storage.local.get(null)).filter(
+      // Images are added, not replaced yet: the current notes may still reference the others. A note is never written
+      // before the images it references.
+      for (const [hash, blob] of imageBlobs) {
+        const stored = await images.put(blob)
+        restoredImages.add(stored)
+
+        if (stored !== hash) {
+          logger.warning('Restored note image has another hash than its key:', hash)
+        }
+      }
+
+      // In one transaction: the media is all replaced, or not at all.
+      if (replacesWallpapers && !keepsMedia) {
+        await media.replace(blobs)
+      }
+
+      const current = Object.keys(await chrome.storage.local.get(null))
+
+      // The mark of a finished notes migration (see noter.js) goes first: it must never outlive the legacy notes it
+      // was written for, or the backup's legacy notes would be taken for deleted ones.
+      if (current.includes(LEGACY_MIGRATED) && !(local && LEGACY_MIGRATED in local)) {
+        await chrome.storage.local.remove(LEGACY_MIGRATED)
+      }
+
+      if (local) {
+        await chrome.storage.local.set(local)
+      }
+
+      // `notes` is the format of older backups. It replaces every note, including those of `local`.
+      if (notes) {
+        await noter.replaceAll(notes)
+      }
+
+      // Notes (new and legacy format) and legacy videos the backup does not have.
+      const stale = current.filter(
         (key) =>
-          key === 'notes' ||
-          key === 'version' ||
-          key.startsWith('note_') ||
-          (replacesMedia && key.startsWith('wallpaper_videos_')),
+          !(local && key in local) &&
+          (key === 'notes' ||
+            key === 'version' ||
+            (key.startsWith('note_') && !notes) ||
+            (replacesWallpapers && key.startsWith('wallpaper_videos_'))),
       )
 
       if (stale.length) {
         await chrome.storage.local.remove(stale)
-      }
-
-      if (replacesMedia) {
-        await media.clear()
-      }
-
-      // A full backup carries the note images; a notes-only one leaves them (its notes may reference them).
-      if (local) {
-        await images.clear()
       }
 
       // The notes index describes the notes being replaced.
@@ -299,29 +380,19 @@ event.on('setting_restore', () => {
       if (storage) {
         Object.assign(window.localStorage, Object.fromEntries(Object.entries(storage).filter(notIndex)))
       }
-
-      // Images first: a note is never written before the images it references.
-      for (const [hash, blob] of imageBlobs) {
-        if ((await images.put(blob)) !== hash) {
-          logger.warning('Restored note image has another hash than its key:', hash)
-        }
-      }
-
-      if (local) {
-        await chrome.storage.local.set(local)
-      }
-
-      for (const [slot, value] of blobs) {
-        await media.put(slot, value)
-      }
-
-      // `notes` is the format of older backups.
-      if (notes) {
-        await noter.replaceAll(notes)
-      }
     } catch (error) {
       logger.error('Restore failed', error)
       return window.alert('Restore failed')
+    }
+
+    // A full backup carries the note images: the others go now that no note references them. Left behind on a failure,
+    // they are only orphans (the images cleanup removes them later).
+    if (local && !keepsImages) {
+      try {
+        await images.retain(restoredImages)
+      } catch (error) {
+        logger.warning('Restore: old note images could not be removed', error)
+      }
     }
 
     window.alert('Restore completed')
@@ -359,7 +430,9 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
   const preview = target.parentElement
 
   pickFile(null, async (file) => {
-    const target = targetSize()
+    // Unknown zoom: no target, so the original is kept (and converted by a later boot that knows the zoom).
+    const zoom = await pageZoom()
+    const target = zoom ? targetSize(zoom) : { w: 0, h: 0 }
     const fitted = isValidSize(target)
 
     if (file.type.startsWith('video/')) {
@@ -380,7 +453,7 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
         let image = file
         let fit
 
-        if (keepsOriginal(file)) {
+        if (await keepsOriginal(file)) {
           fit = FIT_KEPT
         } else if (canFitBlob(target)) {
           try {

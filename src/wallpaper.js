@@ -4,7 +4,15 @@ import media from './core/media'
 import preload from './core/preload'
 import util from './core/util'
 import { dataUrlToBlob } from './core/dataUrl'
-import fitImage, { targetSize, canFitBlob, fitKey, keepsOriginal, FIT_KEPT, FIT_FAILED } from './core/fitImage'
+import fitImage, {
+  targetSize,
+  pageZoom,
+  canFitBlob,
+  fitKey,
+  keepsOriginal,
+  FIT_KEPT,
+  FIT_FAILED,
+} from './core/fitImage'
 
 const DEFAULT_WALLPAPERS = [
   { url: 'img/w0.jpg', video: 'video/w0.mp4', active: true },
@@ -39,6 +47,8 @@ wallpaper.cache = (wallpapers) => {
 
 // Turn the legacy metadata (data URLs inside `wallpapers`, `video: <index>`, `wallpaper_videos_N` keys) into
 // Blobs in IndexedDB plus small metadata. Legacy keys go last, so an interrupted run can simply run again.
+// `local` may be a read made a while ago (the boot read): what was written since (an upload, a toggle, a conversion
+// mark, another tab) is never overwritten.
 wallpaper.migrate = async (local) => {
   const { wallpapers } = local
 
@@ -51,10 +61,8 @@ wallpaper.migrate = async (local) => {
 
   // Decode everything first, slot by slot. A slot that fails to decode is logged and left exactly as it was
   // (metadata entry and video key), so it is tried again next boot and the other slots still migrate.
-  const kept = new Set()
   const migrated = wallpapers.map((meta, slot) => {
-    const videoKey = `wallpaper_videos_${meta.video}`
-    const video = local[videoKey]
+    const video = local[`wallpaper_videos_${meta.video}`]
 
     if (typeof meta.url === 'string' && meta.url.startsWith('data:')) {
       try {
@@ -64,8 +72,6 @@ wallpaper.migrate = async (local) => {
         })
       } catch (error) {
         logger.error(`Wallpaper slot ${slot} migration failed`, error)
-        kept.add(videoKey)
-
         return meta
       }
 
@@ -81,14 +87,32 @@ wallpaper.migrate = async (local) => {
     return meta
   })
 
+  // A slot that already has media keeps it, checked in the write's own transaction: an upload made since the read,
+  // or this migration's own write from a run that was interrupted.
   for (const [slot, value] of blobs) {
-    await media.put(slot, value)
+    await media.update(slot, (current) => (current ? undefined : value))
   }
 
-  await chrome.storage.local.set({ wallpapers: migrated })
-  wallpaper.cache(migrated)
+  // Only the slots migrated here change, and only those still stored as they were read.
+  const { wallpapers: current } = await chrome.storage.local.get('wallpapers')
 
-  const obsolete = legacyKeys.filter((key) => !kept.has(key))
+  if (!Array.isArray(current)) {
+    return
+  }
+
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const next = current.map((meta, slot) =>
+    migrated[slot] !== wallpapers[slot] && same(meta, wallpapers[slot]) ? migrated[slot] : meta,
+  )
+
+  await chrome.storage.local.set({ wallpapers: next })
+  wallpaper.cache(next)
+
+  // A video key still referenced (a slot left legacy: corrupt, or changed since the read) stays.
+  const used = new Set(
+    next.filter((meta) => typeof meta?.video === 'number').map((meta) => `wallpaper_videos_${meta.video}`),
+  )
+  const obsolete = legacyKeys.filter((key) => !used.has(key))
 
   if (obsolete.length) {
     await chrome.storage.local.remove(obsolete)
@@ -198,9 +222,11 @@ const paint = async (candidates, first) => {
 
 // Convert one user slot that still holds an original image (metadata without `fit`) to the cropped, compressed
 // version. The video stays as it is. The image is written first and `fit` only after that, so an interrupted run
-// converts the slot again. The current tab is not repainted.
+// converts the slot again. The current tab is not repainted. Nothing runs while the page zoom is unknown: the target
+// size could not be told from the screen's native pixels.
 wallpaper.fitOne = async () => {
-  const size = targetSize()
+  const zoom = await pageZoom()
+  const size = zoom ? targetSize(zoom) : { w: 0, h: 0 }
 
   if (!canFitBlob(size)) {
     return
@@ -242,7 +268,7 @@ wallpaper.fitOne = async () => {
       return await mark(FIT_FAILED)
     }
 
-    if (keepsOriginal(value.image)) {
+    if (await keepsOriginal(value.image)) {
       return await mark(FIT_KEPT)
     }
 
@@ -257,9 +283,7 @@ wallpaper.fitOne = async () => {
     }
 
     // The user may have replaced or cleared the slot while the image was converted: then drop the result.
-    const latest = await media.get(slot)
-
-    if (latest?.image?.size !== value.image.size || latest.image.type !== value.image.type || !(await unchanged())) {
+    if (!(await unchanged())) {
       return
     }
 
@@ -268,8 +292,15 @@ wallpaper.fitOne = async () => {
       return await mark(FIT_KEPT)
     }
 
-    await media.put(slot, { image, video: value.video ?? null })
-    await mark(fitKey(size))
+    // Written only if the slot still holds what was converted, checked in the same transaction: an upload writes its
+    // media (with its `rev`) before its metadata, so it may land after the check above. A value from before `rev` was
+    // stored has none: then the image's size and type must match too.
+    const same = (current) =>
+      current?.rev === value.rev && current?.image?.size === value.image.size && current.image.type === value.image.type
+
+    if (await media.update(slot, (current) => (same(current) ? { ...current, image } : undefined))) {
+      await mark(fitKey(size))
+    }
   } catch (error) {
     // A storage error (IndexedDB blocked or failing): the slot is left as it is, and a later boot tries again.
     logger.error(`Wallpaper slot ${slot} image conversion failed`, error)

@@ -303,6 +303,9 @@ export const bootApp = async ({
     flush,
     advance,
 
+    // The fake indexedDB itself (connections, closeAbnormally).
+    indexedDB: idb,
+
     // The Map behind the sein/images object store (undefined until it exists).
     get images() {
       return idb.stores.sein?.images

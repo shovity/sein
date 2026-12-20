@@ -6,7 +6,7 @@ import modal from './modal'
 import preload from './core/preload'
 import images from './core/images'
 import noteIndex from './core/noteIndex'
-import { dataUrlToBlob } from './core/dataUrl'
+import { dataUrlToBlob, blobToDataUrl } from './core/dataUrl'
 import { imageRefs, extractImages, serialize, attachImages, inlineImages } from './core/noteHtml'
 
 const TRASH = -1
@@ -64,6 +64,17 @@ const noter = {
 }
 
 const NOTE_PREFIX = 'note_'
+
+// Written (the time it ran) with the note keys a legacy migration writes, and removed with the legacy keys: while the
+// legacy `notes` array is still stored after its notes have their own keys, a legacy note without a key that has not
+// changed since then is one deleted since, never a note to bring back.
+export const LEGACY_MIGRATED = 'notes_migrated'
+const LEGACY_KEYS = ['notes', 'version', LEGACY_MIGRATED]
+
+// Whether a legacy note goes to its own key: it has none (and was not deleted since a migration that wrote the keys),
+// or it is strictly newer than its key's copy. An undefined updatedAt is never newer.
+const legacyWins = (legacy, keyed, migratedAt) =>
+  keyed ? legacy.updatedAt > keyed.updatedAt : !(migratedAt && !(legacy.updatedAt > migratedAt))
 
 const currentWorkspace = () => noter.workspace
 
@@ -207,29 +218,29 @@ const migrateImages = async () => {
 }
 
 // Build noter.notes from everything in chrome.storage.local (one `note_<id>` key per note). Notes still in the legacy
-// `notes` array are moved to their own keys, the newer of the array's and the key's copy winning; the legacy keys
-// are removed only once the new ones are written.
+// `notes` array are moved to their own keys (see legacyWins); the legacy keys are removed only once the new ones are
+// written.
 noter.load = async (local) => {
   const byId = new Map()
-  const legacy = Array.isArray(local.notes) ? local.notes : []
+  const legacy = Array.isArray(local.notes) ? local.notes.filter((note) => note?.id !== undefined) : []
   const migrated = {}
 
+  const keyed = new Map(noteKeys(local).map((key) => [String(local[key].id), local[key]]))
+
   for (const note of legacy) {
-    byId.set(note.id, note)
-  }
+    const id = String(note.id)
 
-  for (const key of noteKeys(local)) {
-    const note = local[key]
-    const other = byId.get(note.id)
-
-    if (!other || note.updatedAt >= other.updatedAt) {
-      byId.set(note.id, note)
+    if (legacyWins(note, keyed.get(id), local[LEGACY_MIGRATED])) {
+      byId.set(id, note)
+      migrated[NOTE_PREFIX + note.id] = note
+    } else if (keyed.has(id)) {
+      byId.set(id, keyed.get(id))
     }
   }
 
-  for (const note of legacy) {
-    if (byId.get(note.id) === note) {
-      migrated[NOTE_PREFIX + note.id] = note
+  for (const [id, note] of keyed) {
+    if (!byId.has(id)) {
+      byId.set(id, note)
     }
   }
 
@@ -252,13 +263,13 @@ noter.load = async (local) => {
   }
 
   try {
-    if (Object.keys(migrated).length) {
-      await chrome.storage.local.set(migrated)
+    if ('notes' in local) {
+      await chrome.storage.local.set({ ...migrated, [LEGACY_MIGRATED]: Date.now() })
       Object.values(migrated).forEach(indexStored)
     }
 
-    if ('notes' in local || 'version' in local) {
-      await chrome.storage.local.remove(['notes', 'version'])
+    if (LEGACY_KEYS.some((key) => key in local)) {
+      await chrome.storage.local.remove(LEGACY_KEYS)
     }
   } catch (error) {
     // The legacy keys stay: the background check (reconcile) of every boot retries.
@@ -339,6 +350,13 @@ const adopt = (stored) => {
 
 const inWorkspace = (workspace) => noter.notes.filter((note) => note.workspace === workspace)
 
+// Show the current workspace as memory now holds it, at once: a board left showing older copies would let an edit
+// write them back over the newer ones. Images not read yet attach once read.
+const renderNow = () => {
+  noter.render()
+  noter.ensureImages(inWorkspace(currentWorkspace())).then(() => attachImages(window.note_box, noter.imageUrls))
+}
+
 // Read the notes the index lists in `workspace`, with their images, into memory. Resolves with the notes taken.
 noter.loadWorkspace = (workspace) => {
   if (noter.loaded.has(workspace)) {
@@ -363,15 +381,9 @@ noter.loadWorkspace = (workspace) => {
 }
 
 // Notes taken in the background that belong on the board: show them.
-const renderIfShown = async (notes) => {
-  const workspace = currentWorkspace()
-
-  if (notes.some((note) => note.workspace === workspace)) {
-    await ensureImagesSoon(inWorkspace(workspace))
-
-    if (currentWorkspace() === workspace) {
-      noter.render()
-    }
+const renderIfShown = (notes) => {
+  if (notes.some((note) => note.workspace === currentWorkspace())) {
+    renderNow()
   }
 }
 
@@ -380,8 +392,24 @@ noter.fetch = async () => {
   const boot = preload()
 
   if (boot.full) {
-    const local = await boot.local
-    util.mark('sein:notes-data')
+    const local = await track(async () => {
+      const read = { ...(await boot.local) }
+      util.mark('sein:notes-data')
+
+      // Changed by other tabs since the read started: the read may hold an older copy, or a note removed since.
+      for (const [id, latest] of changedDuringRead) {
+        const key = NOTE_PREFIX + id
+
+        if (!latest) {
+          delete read[key]
+        } else if (!(read[key]?.updatedAt > latest.updatedAt)) {
+          read[key] = latest
+        }
+      }
+
+      return read
+    })
+
     return noter.load(local)
   }
 
@@ -416,24 +444,27 @@ noter.fetch = async () => {
 // The legacy `notes` array still stored (a boot migration that failed): its notes newer than their own key, or with
 // none, are written to their keys and indexed, then the legacy keys go. A boot with an index never reads it otherwise.
 const migrateLegacy = async () => {
-  const { notes } = await chrome.storage.local.get(['notes', 'version'])
+  const { notes, [LEGACY_MIGRATED]: migratedAt } = await chrome.storage.local.get(['notes', LEGACY_MIGRATED])
   const legacy = Array.isArray(notes) ? notes.filter((note) => note?.id !== undefined) : []
   const stored = legacy.length ? await chrome.storage.local.get(legacy.map((note) => NOTE_PREFIX + note.id)) : {}
-  const migrated = legacy.filter((note) => !(stored[NOTE_PREFIX + note.id]?.updatedAt >= note.updatedAt))
+  const migrated = legacy.filter((note) => legacyWins(note, stored[NOTE_PREFIX + note.id], migratedAt))
 
   try {
-    if (migrated.length) {
-      await chrome.storage.local.set(Object.fromEntries(migrated.map((note) => [NOTE_PREFIX + note.id, note])))
+    if (legacy.length) {
+      await chrome.storage.local.set({
+        ...Object.fromEntries(migrated.map((note) => [NOTE_PREFIX + note.id, note])),
+        [LEGACY_MIGRATED]: Date.now(),
+      })
       migrated.forEach(indexStored)
     }
 
-    await chrome.storage.local.remove(['notes', 'version'])
+    await chrome.storage.local.remove(LEGACY_KEYS)
   } catch (error) {
     logger.error('Notes migration failed', error)
     return
   }
 
-  await renderIfShown(adopt(migrated.filter((note) => findNote(note.id) || accepts(note.workspace))))
+  renderIfShown(adopt(migrated.filter((note) => findNote(note.id) || accepts(note.workspace))))
 }
 
 // The index against the stored keys, in the background: entries whose note is gone are dropped, and notes it lacks
@@ -444,7 +475,7 @@ const reconcile = async () => {
   const entries = noteIndex.entries()
   const keys = await chrome.storage.local.getKeys()
 
-  if (keys.includes('notes') || keys.includes('version')) {
+  if (LEGACY_KEYS.some((key) => keys.includes(key))) {
     await migrateLegacy()
   }
 
@@ -465,7 +496,7 @@ const reconcile = async () => {
       adopt((await readNotes(listed)).filter((note) => findNote(note.id) || accepts(note.workspace))),
     )
 
-    await renderIfShown(taken)
+    renderIfShown(taken)
   }
 }
 
@@ -477,7 +508,7 @@ const background = async () => {
 
   for (const workspace of workspaces) {
     try {
-      await renderIfShown(await noter.loadWorkspace(workspace))
+      renderIfShown(await noter.loadWorkspace(workspace))
     } catch (error) {
       logger.error(`Workspace ${workspace} could not be read`, error)
     }
@@ -501,9 +532,15 @@ const background = async () => {
   }
 }
 
-// Replace every note (a restore): the old note keys go, then the new notes are written.
+// Replace every note (a restore): the new notes are written, then the old note keys go. A failed write leaves the old
+// notes stored.
 noter.replaceAll = async (notes) => {
-  const keys = noteKeys(await chrome.storage.local.get(null))
+  const items = Object.fromEntries(notes.map((note) => [NOTE_PREFIX + note.id, note]))
+  const keys = noteKeys(await chrome.storage.local.get(null)).filter((key) => !(key in items))
+
+  if (notes.length) {
+    await chrome.storage.local.set(items)
+  }
 
   if (keys.length) {
     await chrome.storage.local.remove(keys)
@@ -512,12 +549,6 @@ noter.replaceAll = async (notes) => {
   noter.saved = new Map()
   noter.deleted = new Set()
   noter.notes = notes
-
-  const items = Object.fromEntries(notes.map((note) => [NOTE_PREFIX + note.id, note]))
-
-  if (notes.length) {
-    await chrome.storage.local.set(items)
-  }
 
   noter.saved = new Map(notes.map((note) => [String(note.id), note.updatedAt]))
   noter.render()
@@ -720,10 +751,16 @@ noter.handleHashtag = (dom) => {
   dom.className = hashtags.includes('#mono') ? 'note note-ffm' : 'note'
 }
 
-// Delete an empty note (or one in the trash); move any other note to the trash.
+// Delete an empty note (or one in the trash); move any other note to the trash. An element whose note has left
+// memory (see renderNow) is only taken off the board.
 noter.remove = (id) => {
   const index = findIndex(id)
   const note = noter.notes[index]
+
+  if (!note) {
+    noteElement(id)?.remove()
+    return
+  }
 
   if (currentWorkspace() === TRASH || !note.msg.replace(/(<br>)| /g, '')) {
     noter.notes.splice(index, 1)
@@ -742,6 +779,10 @@ noter.remove = (id) => {
 noter.mark = (id, status) => {
   const note = findNote(id)
 
+  if (!note) {
+    return
+  }
+
   note.status = note.status === status ? 'default' : status
   touch(note)
 
@@ -758,7 +799,7 @@ noter.handleOnChange = ({ target, key }) => {
 
   const note = findNote(id)
 
-  if (note.msg === serialize(target)) {
+  if (!note || note.msg === serialize(target)) {
     return
   }
 
@@ -790,27 +831,43 @@ const storeImage = async (blob) => {
   return hash
 }
 
-const imageElement = (hash) => {
+// A pasted image: `{ hash }` once stored, or `{ src }` (a data URL) when it could not be.
+const imageElement = ({ hash, src }) => {
   const img = document.createElement('img')
-  img.setAttribute('data-img', hash)
-  img.src = noter.imageUrls.get(hash)
+
+  if (hash) {
+    img.setAttribute('data-img', hash)
+    img.src = noter.imageUrls.get(hash)
+  } else {
+    img.src = src
+  }
+
   return img
 }
 
-// Pasted image files: stored first, then inserted where the caret was, then the note is saved.
+const imageHtml = ({ hash, src }) => (hash ? `<img data-img="${hash}">` : `<img src="${src}">`)
+
+// Pasted image files: stored first, then inserted where the caret was, then the note is saved. One that cannot be
+// stored goes in inline (the paste's default action is already prevented): the images migration stores it later.
 const pasteImageFiles = async (editor, files, range) => {
   const id = editor.getAttribute('note-editor-id')
-  const hashes = []
+  const pasted = []
 
   for (const file of files) {
     try {
-      hashes.push(await storeImage(file))
+      pasted.push({ hash: await storeImage(file) })
     } catch (error) {
       logger.error('Pasted image could not be stored', error)
+
+      try {
+        pasted.push({ src: await blobToDataUrl(file) })
+      } catch (readError) {
+        logger.error('Pasted image could not be read', readError)
+      }
     }
   }
 
-  if (!hashes.length) {
+  if (!pasted.length) {
     return
   }
 
@@ -821,7 +878,7 @@ const pasteImageFiles = async (editor, files, range) => {
     const note = findNote(id)
 
     if (note) {
-      note.msg += hashes.map((hash) => `<img data-img="${hash}">`).join('')
+      note.msg += pasted.map(imageHtml).join('')
       touch(note)
       noter.save()
     }
@@ -830,7 +887,7 @@ const pasteImageFiles = async (editor, files, range) => {
   }
 
   const fragment = document.createDocumentFragment()
-  const imgs = hashes.map(imageElement)
+  const imgs = pasted.map(imageElement)
   fragment.append(...imgs)
 
   if (range && target.contains(range.commonAncestorContainer)) {
@@ -986,6 +1043,12 @@ noter.pull = async () => {
       }
     }
 
+    // Shown and saved even when the unloaded notes cannot be written below.
+    if (changed.length) {
+      noter.save()
+      renderNow()
+    }
+
     if (unloaded.length) {
       try {
         // Checked against the stored copies, not the index (a cache, maybe stale): a stored copy as new or newer
@@ -1011,14 +1074,6 @@ noter.pull = async () => {
         logger.error('Pulled notes could not be saved', error)
         return
       }
-    }
-
-    if (changed.length) {
-      noter.save()
-
-      const workspace = currentWorkspace()
-      await ensureImagesSoon(changed.filter((note) => note.workspace === workspace))
-      noter.render()
     }
   }
 
@@ -1058,15 +1113,27 @@ noter.push = async () => {
     return
   }
 
+  // The next push_date: a note that cannot be sent now keeps it below its updatedAt, so the next push sends it.
+  let pushedTo = now
+
   if (notes.length) {
     // The server keeps notes as they were before images were stored apart: each image goes inline in the copy sent.
-    let sent
+    // A note whose images cannot be read is left for the next push; the others go now.
+    const results = await Promise.allSettled(
+      notes.map(async (note) => ({ ...note, msg: await inlineImages(note.msg) })),
+    )
+    const sent = []
 
-    try {
-      sent = await Promise.all(notes.map(async (note) => ({ ...note, msg: await inlineImages(note.msg) })))
-    } catch (error) {
-      // push_date stays, so the next push sends these notes again.
-      logger.error('Note images could not be read for push', error)
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') {
+        sent.push(result.value)
+      } else {
+        logger.error('Note images could not be read for push', result.reason)
+        pushedTo = Math.min(pushedTo, +notes[i].updatedAt - 1)
+      }
+    })
+
+    if (!sent.length) {
       return
     }
 
@@ -1080,7 +1147,7 @@ noter.push = async () => {
     })
   }
 
-  storage.push_date = now
+  storage.push_date = pushedTo
 }
 
 // Purge notes that have been in the trash for over TRASH_TTL, at most once per CLEAR_TRASH_COOLDOWN. The trash is
@@ -1153,9 +1220,13 @@ noter.gcImages = async () => {
     const used = new Set(notes.flatMap((note) => imageRefs(note?.msg)))
     const stale = [...(await images.all())].filter(([hash, { at }]) => !used.has(hash) && at < now - DAY)
 
-    // A note of this tab may have taken one up since the read.
+    // A note of this tab may have taken one up since the read; one stored again since (in any tab) is spared by the
+    // removal itself.
     const inUse = new Set(noter.notes.flatMap((note) => imageRefs(note.msg)))
-    await images.remove(stale.map(([hash]) => hash).filter((hash) => !inUse.has(hash)))
+    await images.removeStale(
+      stale.map(([hash]) => hash).filter((hash) => !inUse.has(hash)),
+      now - DAY,
+    )
   } catch (error) {
     logger.error('Note images cleanup failed', error)
   }
@@ -1786,14 +1857,14 @@ const bootDrag = () => {
     if (editorId !== null) {
       const note = findNote(editorId)
 
-      if (note.x + note.w - clientX < RESIZE_HANDLE && note.y + note.h - clientY < RESIZE_HANDLE) {
+      if (note && note.x + note.w - clientX < RESIZE_HANDLE && note.y + note.h - clientY < RESIZE_HANDLE) {
         state.resize = editorId
       }
     }
 
-    if (moveId !== null) {
-      const note = findNote(moveId)
+    const note = moveId !== null && findNote(moveId)
 
+    if (note) {
       document.body.style.userSelect = 'none'
       state.deltaX = clientX - note.x
       state.deltaY = clientY - note.y
@@ -1941,28 +2012,10 @@ noter.boot = () => {
   // Another tab changed notes. The changes are kept until the throttled handler runs, so none is dropped.
   const incoming = new Map()
 
-  // One pass at a time: a pass waits for images before it renders, and changes that arrive meanwhile are applied by
-  // the same pass once it is done, in order. An inline image (from a tab that could not store it) is shown and kept as
-  // is: the images migration (boot, background) stores it, so memory never references an image storage does not.
-  let applying = false
-
-  const applyIncoming = async () => {
-    if (applying) {
-      return
-    }
-
-    applying = true
-
-    try {
-      while (incoming.size) {
-        await applyIncomingPass()
-      }
-    } finally {
-      applying = false
-    }
-  }
-
-  const applyIncomingPass = async () => {
+  // Applied to memory and rendered in one go (images attach once read, see renderNow). An inline image (from a tab
+  // that could not store it) is shown and kept as is: the images migration (boot, background) stores it, so memory
+  // never references an image storage does not.
+  const applyIncoming = () => {
     const changes = [...incoming]
     let changed = false
 
@@ -2001,13 +2054,11 @@ noter.boot = () => {
     }
 
     if (changed) {
-      const workspace = currentWorkspace()
-      await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
-      noter.render()
+      renderNow()
     }
   }
 
-  chrome.storage.onChanged.addListener((change, namespace) => {
+  const onChanged = (change, namespace) => {
     if (namespace !== 'local') {
       return
     }
@@ -2024,16 +2075,30 @@ noter.boot = () => {
     }
 
     if (incoming.size) {
-      noter.call.sync.execute(() =>
-        applyIncoming().catch((error) => logger.error('Notes from another tab failed', error)),
-      )
+      noter.call.sync.execute(() => {
+        try {
+          applyIncoming()
+        } catch (error) {
+          logger.error('Notes from another tab failed', error)
+        }
+      })
     }
-  })
+  }
+
+  chrome.storage.onChanged.addListener(onChanged)
 
   noter.workspace = preload().workspace
 
-  noter
-    .fetch()
+  // The boot read is tracked from here (see track).
+  const fetching = noter.fetch()
+
+  // The changes made between the start of the boot read and the listener above (see core/preload.js), taken as if
+  // they had just arrived. All of this runs in one go, so no change is missed or taken twice.
+  for (const change of preload().takeChanges()) {
+    onChanged(change, 'local')
+  }
+
+  fetching
     .then(async () => {
       util.idle(() => background())
       noter.clearTrash()

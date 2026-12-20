@@ -79,7 +79,9 @@ describe('app boot', () => {
         beforeImport: (chrome) => (get = readsOf(chrome)),
       })
 
-      expect(get).toHaveBeenCalledTimes(1)
+      // Besides the boot read, only the migration's read of the wallpaper metadata right before it writes it.
+      expect(get.mock.calls.map(([keys]) => keys).filter((keys) => keys !== 'wallpapers')).toHaveLength(1)
+      expect(get.mock.calls.length).toBeLessThanOrEqual(2)
       expect(app.chrome.storage.local.data.wallpaper_videos_0).toBeUndefined()
     })
 
