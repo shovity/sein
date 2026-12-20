@@ -240,7 +240,7 @@
 
 - [ ] **Step 1: Write tests** in `test/app.boot.test.js`:
   - `boot reads chrome.storage.local once`: spy `chrome.storage.local.get` before import. It must be called exactly once, with `null`, during boot.
-  - `debug log reports boot marks`: with `config.log_level: 'debug'`, `console.log` / `console.debug` (whichever `logger.debug` uses) is called with `'perf:'` and `'sein:notes-rendered'`.
+  - `debug log reports boot marks`: with `config.log_level: 'debug'`, `console.debug` (which `logger.debug` uses) is called with `'perf:'` and `'sein:notes-rendered'`.
 - [ ] **Step 2: Run** `yarn test test/app.boot.test.js`. Expected: FAIL.
 - [ ] **Step 3: Implement.**
   - `src/boot.js` is just `preload()`.
