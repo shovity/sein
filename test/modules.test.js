@@ -298,6 +298,91 @@ describe('bookmark', () => {
     expect(document.querySelector('#bookmark_bar a[href="https://d.test/"]')).not.toBeNull()
     expect(labels()).toEqual(['Most visited', 'Bookmarks bar', 'tools'])
   })
+
+  describe('overshooting the right edge', () => {
+    const move = (clientX, target = document.body) =>
+      target.dispatchEvent(new MouseEvent('mousemove', { clientX, bubbles: true }))
+    const leave = () => document.body.dispatchEvent(new MouseEvent('mouseout', { relatedTarget: null, bubbles: true }))
+    const isOpen = () => document.querySelector('#r_snack').classList.contains('open')
+    const right = (px) => window.innerWidth - px
+
+    it('leaving within 100px of the right edge and coming back opens the bar', async () => {
+      await boot()
+
+      move(right(100))
+      leave()
+      move(right(20))
+
+      expect(isOpen()).toBe(true)
+    })
+
+    it('leaving further than 100px from the edge does not open it', async () => {
+      await boot()
+
+      move(right(101))
+      leave()
+      move(right(20))
+
+      expect(isOpen()).toBe(false)
+    })
+
+    it('coming back away from the right edge does not open it', async () => {
+      await boot()
+
+      move(right(10))
+      leave()
+      move(right(300))
+
+      expect(isOpen()).toBe(false)
+    })
+
+    it('coming back after 2s does not open it', async () => {
+      const app = await boot()
+
+      move(right(10))
+      leave()
+      await app.advance(2001)
+      move(right(20))
+
+      expect(isOpen()).toBe(false)
+    })
+
+    it('only the first move after coming back counts', async () => {
+      await boot()
+
+      move(right(10))
+      leave()
+      move(right(300))
+      move(right(20))
+
+      expect(isOpen()).toBe(false)
+    })
+
+    it('stays open over the bar and closes once the mouse moves off it', async () => {
+      await boot()
+      move(right(10))
+      leave()
+      move(right(20))
+
+      move(right(150), document.querySelector('#bookmark_bar'))
+      expect(isOpen()).toBe(true)
+      move(right(50))
+      expect(isOpen()).toBe(true)
+
+      move(right(300))
+      expect(isOpen()).toBe(false)
+    })
+
+    it('leaving from a child element still counts', async () => {
+      await boot()
+
+      move(right(10))
+      document.querySelector('#wall').dispatchEvent(new MouseEvent('mouseout', { relatedTarget: null, bubbles: true }))
+      move(right(20))
+
+      expect(isOpen()).toBe(true)
+    })
+  })
 })
 
 describe('setting', () => {

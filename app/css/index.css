@@ -74,11 +74,13 @@ body {
   z-index: 11;
 }
 
-#r_snack:hover {
+#r_snack:hover,
+#r_snack.open {
   transform: translateX(calc(-100% + 1px));
 }
 
-#r_snack:hover + #menu_float {
+#r_snack:hover + #menu_float,
+#r_snack.open + #menu_float {
   opacity: 0;
   pointer-events: none;
 }
