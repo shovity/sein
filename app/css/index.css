@@ -66,7 +66,7 @@ body {
 /* --edge: width of the invisible hover strip at the right edge. The transparent padding covers it, so
    the bar itself stays off screen until hover, then slides in to the same place as before. */
 #r_snack {
-  --edge: 100px;
+  --edge: 50px;
   overflow-y: auto;
   padding-left: calc(var(--edge) + 10px);
   position: fixed;
