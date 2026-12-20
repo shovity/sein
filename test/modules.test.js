@@ -85,6 +85,18 @@ describe('wallpaper', () => {
     expect(errors).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps stored metadata when the localStorage cache is missing', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const wallpapers = [...DEFAULT_META, { media: true, editbale: true, active: true }]
+    const app = await bootApp({ chromeLocal: { wallpapers }, media: { 3: { image, video: null } } })
+
+    expect(app.chrome.storage.local.data.wallpapers).toEqual(wallpapers)
+    expect(app.ls('wallpapers')).toEqual(
+      [W0, { slot: 3, media: true, editbale: true, active: true }].filter((w) => w.active),
+    )
+    expect(app.idb.get(3).image).toBe(image)
+  })
+
   describe('migration', () => {
     const image = new window.Uint8Array([137, 80, 78, 71, 1, 2, 3])
     const video = new window.Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 255])
@@ -139,6 +151,49 @@ describe('wallpaper', () => {
       })
 
       expect(JSON.stringify(again.chrome.storage.local.data.wallpapers)).toBe(first)
+    })
+
+    it('migrates when no wallpaper is active', async () => {
+      const app = await bootApp({ localStorage: { wallpapers: [] }, chromeLocal: legacyLocal() })
+      const data = app.chrome.storage.local.data
+
+      expect(Object.keys(data).filter((key) => key.startsWith('wallpaper_videos_'))).toEqual([])
+      expect(data.wallpapers[3]).toEqual({ media: true, editbale: true, active: true })
+      expect(await bytesOf(app.idb.get(3).image)).toEqual(image)
+    })
+
+    it('removes leftover legacy keys of a migrated cache', async () => {
+      const local = {
+        wallpapers: [...DEFAULT_META, { media: true, editbale: true }],
+        wallpaper_videos_3: dataUrlOf(video, 'video/mp4'),
+      }
+      const app = await bootApp({
+        localStorage: { wallpapers: [W0] },
+        chromeLocal: local,
+        media: { 3: { image: new window.Blob(['i']), video: null } },
+      })
+
+      expect(app.chrome.storage.local.data.wallpaper_videos_3).toBeUndefined()
+      expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({ media: true, editbale: true })
+    })
+
+    it('writes the blobs first, the metadata next and removes the legacy keys last', async () => {
+      const order = []
+      const mapSet = Map.prototype.set
+      vi.spyOn(Map.prototype, 'set').mockImplementation(function (key, value) {
+        if (value?.image) {
+          order.push(`idb-put:${globalThis.chrome.storage.local.writes.length}`)
+        }
+        return mapSet.call(this, key, value)
+      })
+      const app = await bootApp({ localStorage: { wallpapers: legacyCache() }, chromeLocal: legacyLocal() })
+      const { writes } = app.chrome.storage.local
+      const metadata = writes.findIndex((w) => w.op === 'set' && w.keys.includes('wallpapers'))
+
+      expect(order.length).toBeGreaterThan(0)
+      for (const entry of order) expect(+entry.split(':')[1]).toBeLessThanOrEqual(metadata)
+      expect(writes.at(-1)).toEqual({ op: 'remove', keys: expect.arrayContaining(['wallpaper_videos_3']) })
+      expect(writes.filter((w) => w.op === 'remove')).toHaveLength(1)
     })
 
     it('corrupt legacy data URL keeps legacy keys', async () => {

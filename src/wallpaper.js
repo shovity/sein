@@ -124,37 +124,71 @@ const deactivate = async (slot) => {
   }
 }
 
-wallpaper.boot = async () => {
-  try {
-    let candidates = storage.wallpapers || wallpaper.init()
+// Legacy data: data URLs or video indexes inside `wallpapers`, or any `wallpaper_videos_N` key left over.
+wallpaper.isLegacy = (local) =>
+  Object.keys(local).some((key) => VIDEO_KEY.test(key)) ||
+  (Array.isArray(local.wallpapers) &&
+    local.wallpapers.some(
+      (w) => (typeof w.url === 'string' && w.url.startsWith('data:')) || typeof w.video === 'number',
+    ))
 
-    if (candidates.some((w) => w.slot === undefined)) {
-      try {
-        await wallpaper.migrate(await chrome.storage.local.get(null))
-      } catch (error) {
-        logger.error('Wallpaper migration failed', error)
+const migrateIfLegacy = async (local) => {
+  if (!wallpaper.isLegacy(local)) {
+    return
+  }
+
+  try {
+    await wallpaper.migrate(local)
+  } catch (error) {
+    logger.error('Wallpaper migration failed', error)
+  }
+}
+
+const paint = async (candidates) => {
+  while (candidates.length) {
+    const pick = candidates[Math.floor(Math.random() * candidates.length)]
+    const mediaPromise = pick.media ? media.get(pick.slot) : undefined
+
+    try {
+      if (await wallpaper.show(pick, mediaPromise)) {
+        return
       }
 
-      candidates = storage.wallpapers
+      logger.error(`Wallpaper slot ${pick.slot} has no media`)
+      await deactivate(pick.slot)
+    } catch (error) {
+      logger.error(`Wallpaper slot ${pick.slot} failed`, error)
     }
 
-    while (candidates.length) {
-      const pick = candidates[Math.floor(Math.random() * candidates.length)]
-      const mediaPromise = pick.media ? media.get(pick.slot) : undefined
+    // Never pick the same slot twice in one boot.
+    candidates = candidates.filter((w) => w !== pick)
+  }
+}
 
-      try {
-        if (await wallpaper.show(pick, mediaPromise)) {
-          return
-        }
+wallpaper.boot = async () => {
+  try {
+    let candidates = storage.wallpapers
+    let checked = false
 
-        logger.error(`Wallpaper slot ${pick.slot} has no media`)
-        await deactivate(pick.slot)
-      } catch (error) {
-        logger.error(`Wallpaper slot ${pick.slot} failed`, error)
+    // Without the cache, or with a legacy one, the stored metadata decides what to show: read it first.
+    if (!candidates || candidates.some((w) => w.slot === undefined)) {
+      const local = await chrome.storage.local.get(null)
+      checked = true
+
+      await migrateIfLegacy(local)
+      candidates = storage.wallpapers
+
+      if (!candidates || candidates.some((w) => w.slot === undefined)) {
+        // Never overwrite stored metadata with the defaults: they may point at user media.
+        candidates = Array.isArray(local.wallpapers) ? wallpaper.cache(local.wallpapers) : wallpaper.init()
       }
+    }
 
-      // Never pick the same slot twice in one boot.
-      candidates = candidates.filter((w) => w !== pick)
+    await paint(candidates)
+
+    // The cache looked fine: look for legacy data in the background, after the first paint.
+    if (!checked) {
+      await migrateIfLegacy(await chrome.storage.local.get(null))
     }
   } catch (error) {
     logger.error('Wallpaper boot failed', error)

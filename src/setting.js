@@ -129,30 +129,39 @@ const videoPoster = (file) =>
       URL.revokeObjectURL(src)
     }
 
-    video.addEventListener('error', () => {
-      cleanup()
-      reject(new Error('Cannot decode the video'))
-    })
+    // A video that cannot be decoded fires `error` on its <source>, not on the <video>.
+    source.addEventListener(
+      'error',
+      () => {
+        cleanup()
+        reject(new Error('Cannot decode the video'))
+      },
+      { once: true },
+    )
 
-    video.addEventListener('canplaythrough', () => {
-      setTimeout(() => {
-        const scale = Math.min(1, holder.w_w / video.videoWidth, holder.w_h / video.videoHeight)
+    video.addEventListener(
+      'canplaythrough',
+      () => {
+        setTimeout(() => {
+          const scale = Math.min(1, holder.w_w / video.videoWidth, holder.w_h / video.videoHeight)
 
-        canvas.width = Math.round(video.videoWidth * scale)
-        canvas.height = Math.round(video.videoHeight * scale)
-        window.setting_box.appendChild(canvas)
+          canvas.width = Math.round(video.videoWidth * scale)
+          canvas.height = Math.round(video.videoHeight * scale)
+          window.setting_box.appendChild(canvas)
 
-        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
-        canvas.toBlob(
-          (poster) => {
-            cleanup()
-            return poster ? resolve(poster) : reject(new Error('Cannot encode the poster'))
-          },
-          'image/webp',
-          0.8,
-        )
-      }, 200)
-    })
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+          canvas.toBlob(
+            (poster) => {
+              cleanup()
+              return poster ? resolve(poster) : reject(new Error('Cannot encode the poster'))
+            },
+            'image/webp',
+            0.8,
+          )
+        }, 200)
+      },
+      { once: true },
+    )
   })
 
 event.on('setting_close', () => setting.toggle(false))
