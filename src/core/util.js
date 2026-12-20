@@ -1,3 +1,6 @@
+import storage from './storage'
+import logger from './logger'
+
 const util = {}
 
 // Run now, then at most once per `wait`; the last call made during the wait runs when it ends.
@@ -57,6 +60,16 @@ util.raf = () => {
         })
       }
     },
+  }
+}
+
+// Boot timing: a User Timing mark, and a debug line when the config asks for debug (logger.log_level is only set
+// from the config at the end of boot).
+util.mark = (name) => {
+  performance.mark?.(name)
+
+  if (storage.config?.log_level === 'debug') {
+    logger.debug('perf:', name, performance.now().toFixed(1))
   }
 }
 

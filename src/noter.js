@@ -3,6 +3,7 @@ import logger from './core/logger'
 import event from './core/event'
 import util from './core/util'
 import modal from './modal'
+import preload from './core/preload'
 
 const TRASH = -1
 const DAY = 864e5
@@ -94,7 +95,13 @@ noter.load = async (local) => {
   noter.render()
 }
 
-noter.fetch = async () => noter.load(await chrome.storage.local.get(null))
+// Boot: notes come from the read boot started (see core/preload.js).
+noter.fetch = async () => {
+  const local = await preload().local
+  util.mark('sein:notes-data')
+  await noter.load(local)
+  util.mark('sein:notes-rendered')
+}
 
 // Replace every note (a restore): the old note keys go, then the new notes are written.
 noter.replaceAll = async (notes) => {

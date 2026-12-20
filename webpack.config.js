@@ -3,6 +3,7 @@ const path = require('path')
 const config = {
   entry: {
     index: './src/index.js',
+    boot: './src/boot.js',
   },
 
   output: {

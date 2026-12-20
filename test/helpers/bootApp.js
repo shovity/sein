@@ -177,6 +177,7 @@ const teardown = () => {
   unwatchIds()
   delete globalThis.chrome
   delete globalThis.fetch
+  delete window.sein_boot
 }
 
 // Called after each test (test/helpers/setup.js).
@@ -228,6 +229,7 @@ export const bootApp = async ({
   bookmarkTree,
   fetch: fetchOptions,
   viewport = { w: 1600, h: 900 },
+  beforeImport,
 } = {}) => {
   // A second boot in one test acts like reopening the tab: storage is reseeded, mocks the test set stay.
   teardown()
@@ -358,6 +360,9 @@ export const bootApp = async ({
       return raw === undefined ? undefined : JSON.parse(raw)
     },
   }
+
+  // Lets a test spy on the fake chrome before the app starts.
+  beforeImport?.(chrome)
 
   await import('../../src/index.js')
   await flush()

@@ -1,6 +1,8 @@
 import storage from './core/storage'
 import logger from './core/logger'
 import media from './core/media'
+import preload from './core/preload'
+import util from './core/util'
 import { dataUrlToBlob } from './core/dataUrl'
 
 const DEFAULT_WALLPAPERS = [
@@ -89,6 +91,7 @@ wallpaper.show = async (pick, mediaPromise) => {
 
   if (pick.media) {
     const value = await mediaPromise
+    util.mark('sein:wall-media')
 
     if (!value) {
       return false
@@ -144,10 +147,12 @@ const migrateIfLegacy = async (local) => {
   }
 }
 
-const paint = async (candidates) => {
+// `first` is the pick preload already made, with its media already being read.
+const paint = async (candidates, first) => {
   while (candidates.length) {
-    const pick = candidates[Math.floor(Math.random() * candidates.length)]
-    const mediaPromise = pick.media ? media.get(pick.slot) : undefined
+    const pick = first ?? candidates[Math.floor(Math.random() * candidates.length)]
+    const mediaPromise = pick.media ? (pick === first ? preload().media : media.get(pick.slot)) : undefined
+    first = undefined
 
     try {
       if (await wallpaper.show(pick, mediaPromise)) {
@@ -167,13 +172,16 @@ const paint = async (candidates) => {
 
 wallpaper.boot = async () => {
   try {
-    let candidates = storage.wallpapers
+    const boot = preload()
+    let candidates = boot.cache
+    let pick = boot.pick
     let checked = false
 
     // Without the cache, or with a legacy one, the stored metadata decides what to show: read it first.
     if (!candidates || candidates.some((w) => w.slot === undefined)) {
-      const local = await chrome.storage.local.get(null)
+      const local = await boot.local
       checked = true
+      pick = undefined
 
       await migrateIfLegacy(local)
       candidates = storage.wallpapers
@@ -184,11 +192,11 @@ wallpaper.boot = async () => {
       }
     }
 
-    await paint(candidates)
+    await paint(candidates, pick)
 
     // The cache looked fine: look for legacy data in the background, after the first paint.
     if (!checked) {
-      await migrateIfLegacy(await chrome.storage.local.get(null))
+      await migrateIfLegacy(await boot.local)
     }
   } catch (error) {
     logger.error('Wallpaper boot failed', error)

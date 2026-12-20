@@ -2,6 +2,8 @@ import wallpaper from './wallpaper'
 import emitter from './core/emitter'
 import storage from './core/storage'
 import logger from './core/logger'
+import preload from './core/preload'
+import util from './core/util'
 import noter from './noter'
 import bookmark from './bookmark'
 import './waver'
@@ -25,6 +27,11 @@ window.holder = {
 }
 
 window.addEventListener('resize', () => Object.assign(holder, viewport()))
+
+// Starts the storage reads, unless the head script already did.
+preload()
+
+window.wall_video.addEventListener('playing', () => util.mark('sein:video-playing'), { once: true })
 
 wallpaper.boot()
 noter.boot()
