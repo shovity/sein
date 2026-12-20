@@ -5,6 +5,7 @@ import util from './core/util'
 import modal from './modal'
 import preload from './core/preload'
 import images from './core/images'
+import noteIndex from './core/noteIndex'
 import { dataUrlToBlob } from './core/dataUrl'
 import { imageRefs, extractImages, serialize, attachImages, inlineImages } from './core/noteHtml'
 
@@ -18,6 +19,9 @@ const IMAGES_WAIT = 300
 
 // Orphan images are collected this long after boot, in the background.
 const GC_DELAY = 5000
+
+// Notes read at a time when the background check finds notes the index lacks.
+const RECONCILE_BATCH = 50
 
 // Gap kept between notes by sort, and its margin from the top and left edges.
 const SPACING = 10
@@ -35,7 +39,22 @@ const noter = {
   },
 
   eqCodeReady: null,
+
+  // The notes this tab has read: those of the workspaces in `loaded` (see loadWorkspace), and any other one read
+  // along the way. The others are only in chrome.storage.local, listed in the index (core/noteIndex.js).
   notes: [],
+
+  // The workspace this tab shows. Its own: read from storage.workspace once at boot and written to both on a switch,
+  // so a switch in another tab does not move this one.
+  workspace: 0,
+
+  // The workspaces whose notes are all in `notes`.
+  loaded: new Set(),
+
+  // Ids of the notes deleted here (removed, or purged from the trash) whose keys the next flush removes. Only these
+  // are removed: a note missing from `notes` for any other reason (its workspace was never read, another tab moved
+  // it away) stays stored.
+  deleted: new Set(),
 
   // id -> updatedAt of each note as last written to (or read from) chrome.storage.local.
   saved: new Map(),
@@ -46,7 +65,28 @@ const noter = {
 
 const NOTE_PREFIX = 'note_'
 
-const currentWorkspace = () => +storage.workspace || 0
+const currentWorkspace = () => noter.workspace
+
+// workspace -> its load in progress (see loadWorkspace). A workspace being loaded already takes the changes of other
+// tabs, so none made during its read is missed.
+const loading = new Map()
+const accepts = (workspace) => noter.loaded.has(workspace) || loading.has(workspace)
+
+// Ids another tab removed while notes were being read here: what a read returns for them is already gone.
+const vanished = new Set()
+let reads = 0
+
+const track = async (work) => {
+  reads++
+
+  try {
+    return await work()
+  } finally {
+    if (!--reads) {
+      vanished.clear()
+    }
+  }
+}
 
 // Ids are strings in notes and in the DOM; `==` also matches one given as a number.
 const findIndex = (id) => noter.notes.findIndex((note) => note.id == id)
@@ -76,21 +116,34 @@ noter.ensureImages = async (notes) => {
   }
 
   try {
-    for (const [hash, blob] of await images.getMany(missing)) {
-      if (!noter.imageUrls.has(hash)) {
-        noter.imageUrls.set(hash, URL.createObjectURL(blob))
-      }
-    }
+    takeImages(await images.getMany(missing))
   } catch (error) {
     logger.error('Note images could not be read', error)
   }
 }
 
+// Give URLs to images already read (hash -> Blob).
+const takeImages = (blobs) => {
+  for (const [hash, blob] of blobs) {
+    if (!noter.imageUrls.has(hash)) {
+      noter.imageUrls.set(hash, URL.createObjectURL(blob))
+    }
+  }
+}
+
 // Wait for ensureImages, at most IMAGES_WAIT: the board must not wait on a stuck IndexedDB. Images read later are
-// attached to the notes on the board then.
-const ensureImagesSoon = async (notes) => {
+// attached to the notes on the board then. `preloaded` (a promise of hash -> Blob, see core/preload.js) is taken
+// first, so only the images it lacks are read.
+const ensureImagesSoon = async (notes, preloaded) => {
   let timer = null
-  const reading = noter.ensureImages(notes)
+  const reading = Promise.resolve(preloaded)
+    .then((blobs) => {
+      if (blobs) {
+        takeImages(blobs)
+        util.mark('sein:note-images')
+      }
+    })
+    .then(() => noter.ensureImages(notes))
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => resolve(true), IMAGES_WAIT)
   })
@@ -174,22 +227,34 @@ noter.load = async (local) => {
   noter.notes = [...byId.values()]
   noter.saved = new Map(noter.notes.map((note) => [String(note.id), note.updatedAt]))
 
+  // Every note has been read: every workspace is loaded.
+  const count = storage.config?.number_of_workspace ?? 2
+  noter.loaded = new Set([TRASH, ...Array(count).keys(), ...noter.notes.map((note) => note.workspace)])
+
   // Show the notes first: a failing migration write must not leave the board empty. Their images come with them.
   const workspace = currentWorkspace()
   await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
   noter.render()
   util.mark('sein:notes-rendered')
 
+  // The index, from the notes as stored.
+  for (const key of noteKeys(local)) {
+    indexStored(local[key])
+  }
+
   try {
     if (Object.keys(migrated).length) {
       await chrome.storage.local.set(migrated)
+      Object.values(migrated).forEach(indexStored)
     }
 
     if ('notes' in local || 'version' in local) {
       await chrome.storage.local.remove(['notes', 'version'])
     }
   } catch (error) {
-    // The legacy keys stay, so the next boot retries.
+    // The legacy keys stay, so the next boot retries. It reads everything again only without an index: one that
+    // lacks the legacy notes would hide them.
+    noteIndex.clear()
     logger.error('Notes migration failed', error)
   }
 
@@ -200,11 +265,179 @@ noter.load = async (local) => {
   }
 }
 
-// Boot: notes come from the read boot started (see core/preload.js).
+// Set the index entry of a note to how it is stored (just read or written), unless the entry is newer: a write that
+// resolved after this read or write has updated it already.
+const indexStored = (note) => {
+  if (note?.id !== undefined && !(noteIndex.get(note.id)?.u > note.updatedAt)) {
+    noteIndex.set(note)
+  }
+}
+
+// The notes `local` (a read) holds for `listed` (id -> the index entry it was read for, if any), their index entries
+// fixed. The entry of a note no longer stored is dropped, unless it changed after it was listed (a newer write).
+const settle = (listed, local) => {
+  const notes = []
+
+  for (const [id, entry] of listed) {
+    const note = local[NOTE_PREFIX + id]
+
+    if (note?.id !== undefined) {
+      indexStored(note)
+      notes.push(note)
+    } else if (noteIndex.get(id)?.u === entry?.u) {
+      noteIndex.remove(id)
+    }
+  }
+
+  return notes
+}
+
+const readNotes = async (listed) =>
+  listed.size ? settle(listed, await chrome.storage.local.get([...listed.keys()].map((id) => NOTE_PREFIX + id))) : []
+
+// Take notes read from storage into memory: each one new here, or newer than the copy here. Returns those taken.
+const adopt = (stored) => {
+  const taken = []
+
+  for (const note of stored) {
+    const id = String(note.id)
+    const index = findIndex(id)
+
+    if (vanished.has(id) || noter.deleted.has(id) || (index >= 0 && !(note.updatedAt > noter.notes[index].updatedAt))) {
+      continue
+    }
+
+    noter.notes.splice(index < 0 ? noter.notes.length : index, 1, note)
+    noter.saved.set(id, note.updatedAt)
+    taken.push(note)
+  }
+
+  return taken
+}
+
+const inWorkspace = (workspace) => noter.notes.filter((note) => note.workspace === workspace)
+
+// Read the notes the index lists in `workspace`, with their images, into memory. Resolves with the notes taken.
+noter.loadWorkspace = (workspace) => {
+  if (noter.loaded.has(workspace)) {
+    return Promise.resolve([])
+  }
+
+  if (!loading.has(workspace)) {
+    const load = track(async () => {
+      const listed = new Map([...noteIndex.entries()].filter(([, entry]) => entry.w === workspace))
+      const notes = await readNotes(listed)
+      await ensureImagesSoon(notes)
+
+      const taken = adopt(notes)
+      noter.loaded.add(workspace)
+      return taken
+    }).finally(() => loading.delete(workspace))
+
+    loading.set(workspace, load)
+  }
+
+  return loading.get(workspace)
+}
+
+// Notes taken in the background that belong on the board: show them.
+const renderIfShown = async (notes) => {
+  const workspace = currentWorkspace()
+
+  if (notes.some((note) => note.workspace === workspace)) {
+    await ensureImagesSoon(inWorkspace(workspace))
+
+    if (currentWorkspace() === workspace) {
+      noter.render()
+    }
+  }
+}
+
+// Boot: notes come from the read boot started (see core/preload.js). Without an index, everything was read.
 noter.fetch = async () => {
-  const local = await preload().local
-  util.mark('sein:notes-data')
-  await noter.load(local)
+  const boot = preload()
+
+  if (boot.full) {
+    const local = await boot.local
+    util.mark('sein:notes-data')
+    return noter.load(local)
+  }
+
+  const workspace = currentWorkspace()
+
+  const load = track(async () => {
+    const local = await boot.local
+    util.mark('sein:notes-data')
+
+    const notes = settle(boot.notes, local)
+    await ensureImagesSoon(
+      notes.filter((note) => note.workspace === workspace),
+      boot.images,
+    )
+
+    adopt(notes)
+    noter.loaded.add(workspace)
+  })
+
+  loading.set(workspace, load)
+
+  try {
+    await load
+  } finally {
+    loading.delete(workspace)
+  }
+
+  noter.render()
+  util.mark('sein:notes-rendered')
+}
+
+// The index against the stored keys, in the background: entries whose note is gone are dropped, and notes it lacks
+// are read (a batch at a time), indexed, and taken in when their workspace is loaded.
+const reconcile = async () => {
+  // Listed before the keys are read: an entry is written only once its note is stored, so a listed note missing
+  // from the keys has been removed since.
+  const entries = noteIndex.entries()
+  const keys = await chrome.storage.local.getKeys()
+  const stored = keys.filter((key) => key.startsWith(NOTE_PREFIX)).map((key) => key.slice(NOTE_PREFIX.length))
+  const present = new Set(stored)
+
+  for (const [id, entry] of entries) {
+    if (!present.has(id) && noteIndex.get(id)?.u === entry.u) {
+      noteIndex.remove(id)
+    }
+  }
+
+  const unindexed = stored.filter((id) => !entries.has(id))
+
+  for (let i = 0; i < unindexed.length; i += RECONCILE_BATCH) {
+    const listed = new Map(unindexed.slice(i, i + RECONCILE_BATCH).map((id) => [id, undefined]))
+    const taken = await track(async () =>
+      adopt((await readNotes(listed)).filter((note) => findNote(note.id) || accepts(note.workspace))),
+    )
+
+    await renderIfShown(taken)
+  }
+}
+
+// After the first render: load the other workspaces (never the trash, read only when shown), then check the index.
+const background = async () => {
+  const count = storage.config?.number_of_workspace ?? 2
+  const indexed = [...noteIndex.entries().values()].map((entry) => entry.w)
+  const workspaces = [...new Set([...Array(count).keys(), ...indexed])].filter((w) => w !== TRASH).sort((a, b) => a - b)
+
+  for (const workspace of workspaces) {
+    try {
+      await renderIfShown(await noter.loadWorkspace(workspace))
+    } catch (error) {
+      logger.error(`Workspace ${workspace} could not be read`, error)
+    }
+  }
+
+  try {
+    await reconcile()
+  } catch (error) {
+    logger.error('Notes index check failed', error)
+  }
 }
 
 // Replace every note (a restore): the old note keys go, then the new notes are written.
@@ -216,6 +449,7 @@ noter.replaceAll = async (notes) => {
   }
 
   noter.saved = new Map()
+  noter.deleted = new Set()
   noter.notes = notes
 
   const items = Object.fromEntries(notes.map((note) => [NOTE_PREFIX + note.id, note]))
@@ -228,32 +462,37 @@ noter.replaceAll = async (notes) => {
   noter.render()
 }
 
-// Write what changed since the last write: notes whose updatedAt differs, and remove notes that are gone.
+// Write what changed since the last write: notes whose updatedAt differs, and remove the notes deleted here. The index
+// follows each write once it has resolved; a failed write leaves it alone.
 const flush = () => {
   const set = {}
   const remove = []
-  const ids = new Set()
+  // The notes as written, for their index entries.
+  const written = []
   // What `saved` held before this flush, to roll back when a write fails (so the next save retries).
   const previous = new Map()
 
   for (const note of noter.notes) {
     const id = String(note.id)
-    ids.add(id)
 
     if (noter.saved.get(id) !== note.updatedAt) {
       set[NOTE_PREFIX + id] = note
+      written.push({ ...note })
       previous.set(id, { before: noter.saved.get(id), written: note.updatedAt })
       noter.saved.set(id, note.updatedAt)
     }
   }
 
-  for (const id of [...noter.saved.keys()]) {
-    if (!ids.has(id)) {
+  // A note deleted here and back since (pulled, or from another tab) stays.
+  for (const id of noter.deleted) {
+    if (!findNote(id)) {
       remove.push(NOTE_PREFIX + id)
       previous.set(id, { before: noter.saved.get(id), removed: true })
       noter.saved.delete(id)
     }
   }
+
+  noter.deleted.clear()
 
   const rollback = (error, failed) => {
     logger.error('Noter save failed', error)
@@ -262,28 +501,36 @@ const flush = () => {
       const { before, written, removed } = previous.get(id)
 
       // Leave entries alone that something else (a newer save, a sync) has updated meanwhile.
-      if (removed ? !noter.saved.has(id) : noter.saved.get(id) === written) {
+      if (removed) {
+        if (!noter.saved.has(id) && !findNote(id)) {
+          noter.deleted.add(id)
+
+          if (before !== undefined) {
+            noter.saved.set(id, before)
+          }
+        }
+      } else if (noter.saved.get(id) === written) {
         noter.saved.set(id, before)
       }
     }
   }
 
-  const write = (op, arg, keys) => {
+  const write = (op, arg, keys, done) => {
     const failed = keys.map((key) => key.slice(NOTE_PREFIX.length))
 
     try {
-      Promise.resolve(chrome.storage.local[op](arg)).catch((error) => rollback(error, failed))
+      Promise.resolve(chrome.storage.local[op](arg)).then(done, (error) => rollback(error, failed))
     } catch (error) {
       rollback(error, failed)
     }
   }
 
-  if (Object.keys(set).length) {
-    write('set', set, Object.keys(set))
+  if (written.length) {
+    write('set', set, Object.keys(set), () => written.forEach(indexStored))
   }
 
   if (remove.length) {
-    write('remove', remove, remove)
+    write('remove', remove, remove, () => remove.forEach((key) => noteIndex.remove(key.slice(NOTE_PREFIX.length))))
   }
 
   logger.debug('noter: Noter save:', noter.notes)
@@ -312,7 +559,7 @@ noter.createObject = (note) => ({
   y: Math.floor(Math.random() * (holder.w_h - 250)),
   w: 300,
   h: 100,
-  workspace: storage.workspace || 0,
+  workspace: noter.workspace,
   status: 'default',
   ...note,
 })
@@ -417,8 +664,9 @@ noter.remove = (id) => {
   const index = findIndex(id)
   const note = noter.notes[index]
 
-  if (storage.workspace === TRASH || !note.msg.replace(/(<br>)| /g, '')) {
+  if (currentWorkspace() === TRASH || !note.msg.replace(/(<br>)| /g, '')) {
     noter.notes.splice(index, 1)
+    noter.deleted.add(String(note.id))
   } else {
     note.workspace = TRASH
     note.removeAt = Date.now()
@@ -606,6 +854,9 @@ noter.handlePaste = (event) => {
   setTimeout(() => storePastedImages(editor))
 }
 
+// The updatedAt of a note here: in memory, or else in the index (a note not loaded).
+const localUpdatedAt = (id) => findNote(id)?.updatedAt ?? noteIndex.get(id)?.u
+
 noter.pull = async () => {
   if (!storage.config.sync_url) {
     return
@@ -620,10 +871,16 @@ noter.pull = async () => {
   const { url, secret } = syncTarget()
   const now = Date.now()
 
-  // Notes changed here since the last pull: the server leaves out its copy if it is the same version.
-  const exclude = noter.notes
-    .filter((note) => note.updatedAt >= +pullDate)
-    .map((note) => `${note.id}:${note.updatedAt}`)
+  // Notes changed here since the last pull, loaded or not: the server leaves out its copy if it is the same version.
+  const versions = new Map([...noteIndex.entries()].map(([id, entry]) => [id, entry.u]))
+
+  for (const note of noter.notes) {
+    versions.set(String(note.id), note.updatedAt)
+  }
+
+  const exclude = [...versions]
+    .filter(([, updatedAt]) => updatedAt >= +pullDate)
+    .map(([id, updatedAt]) => `${id}:${updatedAt}`)
     .join(',')
 
   const response = await fetch(`${url}?date=${pullDate || 0}&exclude=${exclude}`, {
@@ -635,8 +892,8 @@ noter.pull = async () => {
 
   if (data?.length) {
     const isNewer = (note) => {
-      const local = findNote(note.id)
-      return !local?.updatedAt || local.updatedAt < note.updatedAt
+      const updatedAt = localUpdatedAt(note.id)
+      return !updatedAt || updatedAt < note.updatedAt
     }
 
     // Inline images of the newer notes are stored first, so the notes are kept in their stored form.
@@ -648,14 +905,34 @@ noter.pull = async () => {
       }
     }
 
-    // Keep the newest of each note, checked again: a note may have changed here meanwhile.
+    // Keep the newest of each note, checked again: a note may have changed here meanwhile. A note of a workspace
+    // this tab has not loaded is written as it is, and indexed once written.
     const changed = []
+    const unloaded = []
 
     for (const note of pulled) {
-      if (isNewer(note)) {
-        const index = findIndex(note.id)
+      if (!isNewer(note)) {
+        continue
+      }
+
+      const index = findIndex(note.id)
+
+      if (index >= 0 || accepts(note.workspace)) {
         noter.notes.splice(index < 0 ? noter.notes.length : index, 1, note)
         changed.push(note)
+      } else {
+        unloaded.push(note)
+      }
+    }
+
+    if (unloaded.length) {
+      try {
+        await chrome.storage.local.set(Object.fromEntries(unloaded.map((note) => [NOTE_PREFIX + note.id, note])))
+        unloaded.forEach(indexStored)
+      } catch (error) {
+        // pull_date stays, so the next pull brings them again.
+        logger.error('Pulled notes could not be saved', error)
+        return
       }
     }
 
@@ -671,15 +948,38 @@ noter.pull = async () => {
   storage.pull_date = now
 }
 
+// The notes changed since push_date: those in memory, and those the index lists that are not loaded (read here).
+const notesToPush = async (pushDate) => {
+  const notes = noter.notes.filter((note) => +note.updatedAt > pushDate)
+  const listed = new Map([...noteIndex.entries()].filter(([id, entry]) => entry.u > pushDate && !findNote(id)))
+  const ids = new Set(notes.map((note) => String(note.id)))
+
+  for (const note of await readNotes(listed)) {
+    if (+note.updatedAt > pushDate && !ids.has(String(note.id))) {
+      notes.push(note)
+    }
+  }
+
+  return notes.filter((note) => note.msg)
+}
+
 noter.push = async () => {
   if (!storage.config.sync_url) {
     return
   }
 
   const pushDate = +storage.push_date || 0
-  const notes = noter.notes.filter((note) => +note.updatedAt > pushDate && note.msg)
   const now = Date.now()
   const { url, secret } = syncTarget()
+  let notes
+
+  try {
+    notes = await notesToPush(pushDate)
+  } catch (error) {
+    // push_date stays, so the next push sends these notes.
+    logger.error('Notes could not be read for push', error)
+    return
+  }
 
   if (notes.length) {
     // The server keeps notes as they were before images were stored apart: each image goes inline in the copy sent.
@@ -706,7 +1006,8 @@ noter.push = async () => {
   storage.push_date = now
 }
 
-// Purge notes that have been in the trash for over TRASH_TTL, at most once per CLEAR_TRASH_COOLDOWN.
+// Purge notes that have been in the trash for over TRASH_TTL, at most once per CLEAR_TRASH_COOLDOWN. The trash is
+// not read for it: notes not loaded are found by the index (`r`, their removeAt).
 noter.clearTrash = () => {
   const now = Date.now()
 
@@ -716,7 +1017,21 @@ noter.clearTrash = () => {
 
   storage.last_clear_trash = now
 
-  noter.notes = noter.notes.filter((note) => note.workspace !== TRASH || note.removeAt > now - TRASH_TTL)
+  const expired = (workspace, removeAt) => workspace === TRASH && !(removeAt > now - TRASH_TTL)
+
+  for (const note of noter.notes) {
+    if (expired(note.workspace, note.removeAt)) {
+      noter.deleted.add(String(note.id))
+    }
+  }
+
+  for (const [id, entry] of noteIndex.entries()) {
+    if (expired(entry.w, entry.r) && !findNote(id)) {
+      noter.deleted.add(id)
+    }
+  }
+
+  noter.notes = noter.notes.filter((note) => !expired(note.workspace, note.removeAt))
 
   noter.save()
 }
@@ -1492,11 +1807,24 @@ noter.boot = () => {
     const workspace = current > storage.config.number_of_workspace - 2 ? TRASH : current + 1
 
     window.btn_switch_workspace.innerHTML = workspace === TRASH ? '🗑️' : workspace
+    noter.workspace = workspace
     storage.workspace = workspace
 
     noter.save()
-    await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
-    noter.render()
+
+    // A workspace not loaded yet (the trash, or one the background load has not reached) is read first.
+    try {
+      await noter.loadWorkspace(workspace)
+    } catch (error) {
+      logger.error(`Workspace ${workspace} could not be read`, error)
+    }
+
+    await ensureImagesSoon(inWorkspace(workspace))
+
+    // Unless switched again meanwhile.
+    if (currentWorkspace() === workspace) {
+      noter.render()
+    }
   })
 
   bootDrag()
@@ -1553,12 +1881,22 @@ noter.boot = () => {
           changed = true
         }
       } else if (!local) {
-        noter.notes.push(newValue)
-        noter.saved.set(id, newValue.updatedAt)
-        changed = true
+        // A note of a workspace not loaded here is read with it.
+        if (accepts(newValue.workspace)) {
+          noter.notes.push(newValue)
+          noter.saved.set(id, newValue.updatedAt)
+          changed = true
+        }
       } else if (newValue.updatedAt > local.updatedAt) {
-        noter.notes[index] = newValue
-        noter.saved.set(id, newValue.updatedAt)
+        if (accepts(newValue.workspace)) {
+          noter.notes[index] = newValue
+          noter.saved.set(id, newValue.updatedAt)
+        } else {
+          // Moved to a workspace not loaded here: it leaves memory, never storage (it is not in `deleted`).
+          noter.notes.splice(index, 1)
+          noter.saved.delete(id)
+        }
+
         changed = true
       }
     }
@@ -1577,7 +1915,12 @@ noter.boot = () => {
 
     for (const [key, { newValue }] of Object.entries(change)) {
       if (key.startsWith(NOTE_PREFIX)) {
-        incoming.set(key.slice(NOTE_PREFIX.length), newValue)
+        const id = key.slice(NOTE_PREFIX.length)
+        incoming.set(id, newValue)
+
+        if (newValue === undefined && reads) {
+          vanished.add(id)
+        }
       }
     }
 
@@ -1588,9 +1931,12 @@ noter.boot = () => {
     }
   })
 
+  noter.workspace = preload().workspace
+
   noter
     .fetch()
     .then(async () => {
+      util.idle(() => background())
       noter.clearTrash()
       setTimeout(noter.gcImages, GC_DELAY)
       await noter.push()

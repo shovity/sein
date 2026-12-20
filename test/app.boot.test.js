@@ -30,12 +30,42 @@ describe('app boot', () => {
     const perfMarks = (debug) =>
       debug.mock.calls.filter((args) => args.includes('perf:')).map((args) => args[args.indexOf('perf:') + 1])
 
-    it('boot reads chrome.storage.local once', async () => {
-      let get
-      await bootApp({ beforeImport: (chrome) => (get = readsOf(chrome)) })
+    // Each get, with whether the note was on the board when it was made.
+    const getsBeforeRender = (chrome, id) => {
+      const calls = []
+      const get = chrome.storage.local.get.bind(chrome.storage.local)
+      vi.spyOn(chrome.storage.local, 'get').mockImplementation((keys, cb) => {
+        calls.push({ keys, rendered: Boolean(document.getElementById(`noteid_${id}`)) })
+        return get(keys, cb)
+      })
+      return calls
+    }
 
-      expect(get).toHaveBeenCalledTimes(1)
-      expect(get.mock.calls[0][0]).toBeNull()
+    it('boot issues exactly one `get` before the first render', async () => {
+      const note = makeNote()
+      let calls
+      const app = await bootApp({
+        chromeLocal: { [`note_${note.id}`]: note },
+        beforeImport: (chrome) => (calls = getsBeforeRender(chrome, note.id)),
+      })
+
+      expect(app.renderedNoteIds()).toEqual([note.id])
+      expect(calls.filter((call) => !call.rendered)).toEqual([{ keys: null, rendered: false }])
+    })
+
+    it('boot issues exactly one `get` before the first render with an index', async () => {
+      const note = makeNote()
+      let calls
+      const app = await bootApp({
+        chromeLocal: { [`note_${note.id}`]: note },
+        localStorage: { [`i:${note.id}`]: { w: 0, u: note.updatedAt } },
+        beforeImport: (chrome) => (calls = getsBeforeRender(chrome, note.id)),
+      })
+
+      expect(app.renderedNoteIds()).toEqual([note.id])
+      expect(calls.filter((call) => !call.rendered)).toEqual([
+        { keys: ['wallpapers', `note_${note.id}`], rendered: false },
+      ])
     })
 
     it('boot reads chrome.storage.local once with a legacy wallpaper cache', async () => {

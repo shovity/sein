@@ -147,6 +147,19 @@ wallpaper.isLegacy = (local) =>
       (w) => (typeof w.url === 'string' && w.url.startsWith('data:')) || typeof w.video === 'number',
     ))
 
+// What the legacy check needs: the boot read, plus the `wallpaper_videos_N` keys when that read was not a full one
+// (found with getKeys, read only when there are any).
+const legacyData = async (boot) => {
+  const local = await boot.local
+
+  if (boot.full) {
+    return local
+  }
+
+  const videoKeys = (await chrome.storage.local.getKeys()).filter((key) => VIDEO_KEY.test(key))
+  return videoKeys.length ? { ...local, ...(await chrome.storage.local.get(videoKeys)) } : local
+}
+
 const migrateIfLegacy = async (local) => {
   if (!wallpaper.isLegacy(local)) {
     return
@@ -191,7 +204,7 @@ wallpaper.boot = async () => {
 
     // Without the cache, or with a legacy one, the stored metadata decides what to show: read it first.
     if (!candidates || candidates.some((w) => w.slot === undefined)) {
-      const local = await boot.local
+      const local = await legacyData(boot)
       checked = true
       pick = undefined
 
@@ -208,7 +221,11 @@ wallpaper.boot = async () => {
 
     // The cache looked fine: look for legacy data in the background, after the first paint.
     if (!checked) {
-      await migrateIfLegacy(await boot.local)
+      util.idle(() =>
+        legacyData(boot)
+          .then(migrateIfLegacy)
+          .catch((error) => logger.error('Wallpaper legacy check failed', error)),
+      )
     }
   } catch (error) {
     logger.error('Wallpaper boot failed', error)

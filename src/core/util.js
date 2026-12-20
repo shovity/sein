@@ -63,6 +63,9 @@ util.raf = () => {
   }
 }
 
+// Run `handle` when the browser is idle (or on the next task where requestIdleCallback is missing).
+util.idle = (handle) => (window.requestIdleCallback ? window.requestIdleCallback(handle) : setTimeout(handle, 0))
+
 // Boot timing: a User Timing mark, and a debug line when the config asks for debug (logger.log_level is only set
 // from the config at the end of boot).
 util.mark = (name) => {
