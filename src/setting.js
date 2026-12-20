@@ -5,6 +5,7 @@ import wallpaper from './wallpaper'
 import media from './core/media'
 import images from './core/images'
 import logger from './core/logger'
+import fitImage, { targetSize, isValidSize, canFitBlob, fitKey } from './core/fitImage'
 import { blobToDataUrl, dataUrlToBlob } from './core/dataUrl'
 
 const SLOTS = 12
@@ -98,13 +99,14 @@ setting.toggle = (state = !setting.isOpen) => {
 
 // Store the picture (and video, or null) of wallpaper slot `index`, then point its metadata at it and show it on its
 // preview. The metadata changes only after the Blobs are written.
-const saveWallpaper = async (index, value, preview) => {
+// `fit` ('<w>x<h>') marks an image already cropped and compressed to that size.
+const saveWallpaper = async (index, value, preview, fit) => {
   await media.put(index, value)
 
   const { wallpapers } = await chrome.storage.local.get('wallpapers')
   const { active } = wallpapers[index]
 
-  wallpapers[index] = { media: true, editbale: true, ...(active === undefined ? {} : { active }) }
+  wallpapers[index] = { media: true, editbale: true, ...(active === undefined ? {} : { active }), ...(fit && { fit }) }
   wallpaper.cache(wallpapers)
 
   await chrome.storage.local.set({ wallpapers })
@@ -112,17 +114,15 @@ const saveWallpaper = async (index, value, preview) => {
   preview.style.backgroundImage = `url(${URL.createObjectURL(value.image)})`
 }
 
-// Draw the first frame of a video file as a WebP Blob, at most as large as the viewport.
+// Draw the first frame of a video file as a WebP Blob, cropped and scaled to `size` (see fitImage).
 // Not covered by tests: jsdom cannot decode video or draw on a canvas.
-const videoPoster = (file) =>
+const videoPoster = (file, size) =>
   new Promise((resolve, reject) => {
     const video = document.createElement('video')
     const source = document.createElement('source')
-    const canvas = document.createElement('canvas')
     const src = URL.createObjectURL(file)
 
     video.className = 'invisible'
-    canvas.className = 'invisible'
 
     source.setAttribute('src', src)
     source.setAttribute('type', file.type)
@@ -131,7 +131,6 @@ const videoPoster = (file) =>
 
     const cleanup = () => {
       video.remove()
-      canvas.remove()
       URL.revokeObjectURL(src)
     }
 
@@ -149,21 +148,7 @@ const videoPoster = (file) =>
       'canplaythrough',
       () => {
         setTimeout(() => {
-          const scale = Math.min(1, holder.w_w / video.videoWidth, holder.w_h / video.videoHeight)
-
-          canvas.width = Math.round(video.videoWidth * scale)
-          canvas.height = Math.round(video.videoHeight * scale)
-          window.setting_box.appendChild(canvas)
-
-          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
-          canvas.toBlob(
-            (poster) => {
-              cleanup()
-              return poster ? resolve(poster) : reject(new Error('Cannot encode the poster'))
-            },
-            'image/webp',
-            0.8,
-          )
+          fitImage(video, size).then(resolve, reject).finally(cleanup)
         }, 200)
       },
       { once: true },
@@ -356,9 +341,15 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
   const preview = target.parentElement
 
   pickFile(null, async (file) => {
+    const target = targetSize()
+    const fitted = isValidSize(target)
+
     if (file.type.startsWith('video/')) {
       try {
-        return await saveWallpaper(index, { image: await videoPoster(file), video: file }, preview)
+        const size = fitted ? target : { w: holder.w_w, h: holder.w_h }
+        const image = await videoPoster(file, size)
+
+        return await saveWallpaper(index, { image, video: file }, preview, fitted && fitKey(target))
       } catch (error) {
         logger.error('Cannot save the video wallpaper', error)
         return alert('Cannot read this video')
@@ -366,7 +357,16 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
     }
 
     if (file.type.startsWith('image/')) {
-      return saveWallpaper(index, { image: file, video: null }, preview)
+      try {
+        // Without a known screen size the original is kept (and converted by a later boot).
+        const canFit = canFitBlob(target)
+        const image = canFit ? await fitImage(file, target) : file
+
+        return await saveWallpaper(index, { image, video: null }, preview, canFit && fitKey(target))
+      } catch (error) {
+        logger.error('Cannot save the image wallpaper', error)
+        return alert('Cannot read this image')
+      }
     }
 
     alert('Only accept image or video')

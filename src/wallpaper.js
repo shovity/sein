@@ -4,6 +4,7 @@ import media from './core/media'
 import preload from './core/preload'
 import util from './core/util'
 import { dataUrlToBlob } from './core/dataUrl'
+import fitImage, { targetSize, canFitBlob, fitKey } from './core/fitImage'
 
 const DEFAULT_WALLPAPERS = [
   { url: 'img/w0.jpg', video: 'video/w0.mp4', active: true },
@@ -195,6 +196,43 @@ const paint = async (candidates, first) => {
   }
 }
 
+// Convert one user slot that still holds an original image (metadata without `fit`) to the cropped, compressed
+// version. The video stays as it is. The image is written first and `fit` only after that, so an interrupted run
+// converts the slot again. The current tab is not repainted.
+wallpaper.fitOne = async () => {
+  const size = targetSize()
+
+  if (!canFitBlob(size)) {
+    return
+  }
+
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+  const slot = Array.isArray(wallpapers) ? wallpapers.findIndex((w) => w.media && !w.fit) : -1
+
+  if (slot < 0) {
+    return
+  }
+
+  try {
+    const value = await media.get(slot)
+
+    if (!value?.image) {
+      return
+    }
+
+    await media.put(slot, { image: await fitImage(value.image, size), video: value.video ?? null })
+
+    const current = (await chrome.storage.local.get('wallpapers')).wallpapers
+
+    if (current?.[slot]?.media) {
+      current[slot] = { ...current[slot], fit: fitKey(size) }
+      await chrome.storage.local.set({ wallpapers: current })
+    }
+  } catch (error) {
+    logger.error(`Wallpaper slot ${slot} image conversion failed`, error)
+  }
+}
+
 wallpaper.boot = async () => {
   try {
     const boot = preload()
@@ -218,6 +256,8 @@ wallpaper.boot = async () => {
     }
 
     await paint(candidates, pick)
+
+    util.idle(() => wallpaper.fitOne().catch((error) => logger.error('Wallpaper image conversion failed', error)))
 
     // The cache looked fine: look for legacy data in the background, after the first paint.
     if (!checked) {

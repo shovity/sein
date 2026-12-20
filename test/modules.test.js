@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import { bootApp, stubFilePicker } from './helpers/bootApp'
 import { makeNote, NOW, DAY, BACKUP_FIXTURE } from './helpers/fixtures'
 
@@ -823,5 +823,108 @@ describe('window resize', () => {
     await app.mouse('mouseup', null, { clientX: 5000, clientY: 5000 })
 
     expect(app.storedNotes()[0]).toMatchObject({ x: 1000, y: 600 })
+  })
+})
+
+describe('wallpaper images are fitted to the maximized window', () => {
+  let draws
+  let encode
+
+  // jsdom has no canvas or createImageBitmap: stub them (a Blob carries its pixel size in `dims`).
+  const stubImaging = ({ availWidth = 1920, availHeight = 1040, ratio = 1 } = {}) => {
+    draws = []
+    encode = () => new window.Blob(['webp'], { type: 'image/webp' })
+
+    vi.stubGlobal('createImageBitmap', async (blob) => ({ ...blob.dims, close() {} }))
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockImplementation(function () {
+      return { drawImage: (...args) => draws.push({ args, canvas: [this.width, this.height] }) }
+    })
+    vi.spyOn(window.HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(encode()))
+    vi.stubGlobal('screen', { availWidth, availHeight })
+    vi.stubGlobal('devicePixelRatio', ratio)
+  }
+
+  const imageOf = (width, height, type = 'image/png') => {
+    const blob = new window.Blob(['original'], { type })
+    blob.dims = { width, height }
+    return blob
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const upload = async (app, file) => {
+    await app.click('#btn_settings')
+    stubFilePicker(file)
+    await app.click('[click-emit="setting_wallpaper_edit:3"]')
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].media === true)
+  }
+
+  it('uploaded image is cropped to the maximized window and stored as webp', async () => {
+    stubImaging()
+    const app = await bootApp()
+    const file = imageOf(4000, 2000)
+
+    await upload(app, file)
+
+    const sw = (2000 * 1920) / 1040
+    const [source, sx, sy, sw2, sh, dx, dy, dw, dh] = draws.at(-1).args
+    expect(source).toMatchObject({ width: 4000, height: 2000 })
+    expect([sx, sy, sw2, sh]).toEqual([(4000 - sw) / 2, 0, sw, 2000])
+    expect([dx, dy, dw, dh]).toEqual([0, 0, 1920, 1040])
+    expect(app.idb.get(3).image.type).toBe('image/webp')
+    expect(app.chrome.storage.local.data.wallpapers[3]).toEqual({ media: true, editbale: true, fit: '1920x1040' })
+  })
+
+  it('small image is not upscaled', async () => {
+    stubImaging()
+    const app = await bootApp()
+
+    await upload(app, imageOf(800, 600))
+
+    const [, , , , , , , dw, dh] = draws.at(-1).args
+    expect(dw).toBeLessThanOrEqual(800)
+    expect(dh).toBeLessThanOrEqual(600)
+    expect(dw / dh).toBeCloseTo(1920 / 1040, 1)
+  })
+
+  const seeded = (image, video = null, extra = {}) => ({
+    chromeLocal: { wallpapers: [...DEFAULT_META, { media: true, editbale: true, active: true, ...extra }] },
+    localStorage: { wallpapers: [W0, { slot: 3, media: true, editbale: true, active: true }] },
+    media: { 3: { image, video } },
+  })
+
+  it('existing user slot is converted once in the background', async () => {
+    stubImaging()
+    const original = imageOf(4000, 2000)
+    const video = new window.Blob(['video'], { type: 'video/mp4' })
+    const app = await bootApp(seeded(original, video))
+
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].fit === '1920x1040')
+
+    expect(app.idb.get(3).image.type).toBe('image/webp')
+    expect(app.idb.get(3).video).toBe(video)
+
+    const converted = app.idb.get(3)
+    const again = await bootApp({ ...seeded(converted.image, video, { fit: '1920x1040' }) })
+    await again.flush()
+
+    expect(draws).toHaveLength(1)
+    expect(again.idb.get(3).image).toBe(converted.image)
+  })
+
+  it('conversion failure keeps the original', async () => {
+    stubImaging()
+    encode = () => null
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const original = imageOf(4000, 2000)
+    const app = await bootApp(seeded(original))
+
+    await app.waitFor(() => error.mock.calls.length > 0)
+
+    expect(app.idb.get(3).image).toBe(original)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
   })
 })
