@@ -3,11 +3,16 @@ import event from './core/event'
 import noter from './noter'
 import wallpaper from './wallpaper'
 import media from './core/media'
+import images from './core/images'
 import logger from './core/logger'
 import { blobToDataUrl, dataUrlToBlob } from './core/dataUrl'
 
 const SLOTS = 12
 const PER_ROW = 6
+
+// localStorage keys of the notes index (rebuilt from the notes on the boot after a restore): never backed up or restored.
+const INDEX_PREFIX = 'i:'
+const notIndex = ([key]) => !key.startsWith(INDEX_PREFIX)
 
 const setting = {
   isOpen: false,
@@ -175,10 +180,17 @@ event.on('setting_backup', async () => {
     slots[slot] = { image: await blobToDataUrl(image), video: video ? await blobToDataUrl(video) : null }
   }
 
+  const noteImages = {}
+
+  for (const [hash, { blob }] of await images.all()) {
+    noteImages[hash] = await blobToDataUrl(blob)
+  }
+
   const data = {
     local: await chrome.storage.local.get(),
-    storage: window.localStorage,
+    storage: Object.fromEntries(Object.entries(window.localStorage).filter(notIndex)),
     media: slots,
+    images: noteImages,
   }
 
   const blob = new Blob([JSON.stringify(data)], { type: 'text/plain' })
@@ -198,7 +210,7 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 // (or a data URL is corrupt), so a bad file never wipes the current data.
 const parseBackup = (text) => {
   try {
-    const { local, storage, notes, media: slots } = JSON.parse(text)
+    const { local, storage, notes, media: slots, images: noteImages } = JSON.parse(text)
 
     if (!isObject(local) && !isObject(storage) && !Array.isArray(notes)) {
       return null
@@ -212,7 +224,7 @@ const parseBackup = (text) => {
       return null
     }
 
-    if (slots !== undefined && !isObject(slots)) {
+    if ((slots !== undefined && !isObject(slots)) || (noteImages !== undefined && !isObject(noteImages))) {
       return null
     }
 
@@ -224,7 +236,15 @@ const parseBackup = (text) => {
       return [+slot, { image: dataUrlToBlob(image), video: video ? dataUrlToBlob(video) : null }]
     })
 
-    return { local, storage, notes, blobs, hasMedia: slots !== undefined }
+    const imageBlobs = Object.entries(noteImages || {}).map(([hash, dataUrl]) => {
+      if (typeof dataUrl !== 'string') {
+        throw new Error('Invalid note image')
+      }
+
+      return [hash, dataUrlToBlob(dataUrl)]
+    })
+
+    return { local, storage, notes, blobs, imageBlobs, hasMedia: slots !== undefined }
   } catch (error) {
     logger.error('Invalid backup file', error)
     return null
@@ -239,7 +259,7 @@ event.on('setting_restore', () => {
       return window.alert('Invalid backup file')
     }
 
-    const { local, storage, notes, blobs, hasMedia } = backup
+    const { local, storage, notes, blobs, imageBlobs, hasMedia } = backup
 
     try {
       // Restore replaces everything: drop notes (new and legacy format) first, and, when the backup carries
@@ -261,8 +281,20 @@ event.on('setting_restore', () => {
         await media.clear()
       }
 
+      // A full backup carries the note images; a notes-only one leaves them (its notes may reference them).
+      if (local) {
+        await images.clear()
+      }
+
+      // The notes index describes the notes being replaced.
+      for (const key of Object.keys(window.localStorage)) {
+        if (key.startsWith(INDEX_PREFIX)) {
+          window.localStorage.removeItem(key)
+        }
+      }
+
       if (storage) {
-        Object.assign(window.localStorage, storage)
+        Object.assign(window.localStorage, Object.fromEntries(Object.entries(storage).filter(notIndex)))
       }
 
       if (local) {
@@ -271,6 +303,12 @@ event.on('setting_restore', () => {
 
       for (const [slot, value] of blobs) {
         await media.put(slot, value)
+      }
+
+      for (const [hash, blob] of imageBlobs) {
+        if ((await images.put(blob)) !== hash) {
+          logger.warning('Restored note image has another hash than its key:', hash)
+        }
       }
 
       // `notes` is the format of older backups.

@@ -6,12 +6,18 @@ import modal from './modal'
 import preload from './core/preload'
 import images from './core/images'
 import { dataUrlToBlob } from './core/dataUrl'
-import { imageRefs, extractImages, serialize, attachImages } from './core/noteHtml'
+import { imageRefs, extractImages, serialize, attachImages, inlineImages } from './core/noteHtml'
 
 const TRASH = -1
 const DAY = 864e5
 const TRASH_TTL = 30 * DAY
 const CLEAR_TRASH_COOLDOWN = 8e7
+
+// How long a render waits for its notes' images before it shows them without (they attach once read).
+const IMAGES_WAIT = 300
+
+// Orphan images are collected this long after boot, in the background.
+const GC_DELAY = 5000
 
 // Gap kept between notes by sort, and its margin from the top and left edges.
 const SPACING = 10
@@ -80,6 +86,34 @@ noter.ensureImages = async (notes) => {
   }
 }
 
+// Wait for ensureImages, at most IMAGES_WAIT: the board must not wait on a stuck IndexedDB. Images read later are
+// attached to the notes on the board then.
+const ensureImagesSoon = async (notes) => {
+  let timer = null
+  const reading = noter.ensureImages(notes)
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(true), IMAGES_WAIT)
+  })
+
+  const late = await Promise.race([reading.then(() => false), timeout])
+  clearTimeout(timer)
+
+  if (late) {
+    reading.then(() => attachImages(window.note_box, noter.imageUrls))
+  }
+}
+
+// A copy of `note` with its inline (`data:`) images stored and referenced, as the boot migration does. updatedAt is
+// kept: it is the same note, in its stored form.
+const withStoredImages = async (note) => {
+  if (!note?.msg?.includes('data:')) {
+    return note
+  }
+
+  const { msg } = await extractImages(note.msg)
+  return msg === note.msg ? note : { ...note, msg }
+}
+
 // Store the inline (`data:`) images of every note and reference them instead (once, for notes from before images were
 // stored apart). Each note is rewritten only after its images are stored, and only if it has not changed meanwhile.
 const migrateImages = async () => {
@@ -142,7 +176,7 @@ noter.load = async (local) => {
 
   // Show the notes first: a failing migration write must not leave the board empty. Their images come with them.
   const workspace = currentWorkspace()
-  await noter.ensureImages(noter.notes.filter((note) => note.workspace === workspace))
+  await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
   noter.render()
   util.mark('sein:notes-rendered')
 
@@ -506,8 +540,15 @@ const pasteImageFiles = async (editor, files, range) => {
   noter.handleOnChange({ target })
 }
 
-// Inline images pasted as html: each is stored, then referenced, then the note is saved.
+// Inline images pasted as html: each is stored, then referenced, then the note is saved. Skipped once the editor has
+// left the page or its note is gone (rendered again, removed): saving it then would write what is no longer shown.
 const storePastedImages = async (editor) => {
+  const live = () => editor.isConnected && findNote(editor.getAttribute('note-editor-id'))
+
+  if (!live()) {
+    return
+  }
+
   for (const img of editor.querySelectorAll('img[src^="data:"]')) {
     try {
       const hash = await storeImage(dataUrlToBlob(img.getAttribute('src')))
@@ -518,7 +559,29 @@ const storePastedImages = async (editor) => {
     }
   }
 
-  noter.handleOnChange({ target: editor })
+  if (live()) {
+    noter.handleOnChange({ target: editor })
+  }
+}
+
+// A clipboard of images only (a screenshot, a copied image): no text, and html, if any, that is a lone <img>. Office
+// apps put a picture of the selection next to its text: that paste is the text, so it takes the default path.
+const onlyImages = (clipboardData) => {
+  if (clipboardData.getData('text/plain')) {
+    return false
+  }
+
+  const html = clipboardData.getData('text/html')
+
+  if (!html) {
+    return true
+  }
+
+  const template = document.createElement('template')
+  template.innerHTML = html
+  template.content.querySelectorAll('meta,style,link,title,script').forEach((el) => el.remove())
+
+  return template.content.querySelectorAll('img').length === 1 && !template.content.textContent.trim()
 }
 
 noter.handlePaste = (event) => {
@@ -530,7 +593,7 @@ noter.handlePaste = (event) => {
 
   const files = [...(event.clipboardData?.files || [])].filter((file) => file.type.startsWith('image/'))
 
-  if (files.length) {
+  if (files.length && onlyImages(event.clipboardData)) {
     event.preventDefault()
 
     const sel = window.getSelection()
@@ -571,25 +634,37 @@ noter.pull = async () => {
   const { data } = await response.json()
 
   if (data?.length) {
-    const map = {}
-    let changed = false
-
-    for (const note of noter.notes) {
-      map[note.id] = note
+    const isNewer = (note) => {
+      const local = findNote(note.id)
+      return !local?.updatedAt || local.updatedAt < note.updatedAt
     }
 
-    // Keep the newest of each note.
+    // Inline images of the newer notes are stored first, so the notes are kept in their stored form.
+    const pulled = []
+
     for (const { raw: note } of data) {
-      if (!map[note.id]?.updatedAt || map[note.id].updatedAt < note.updatedAt) {
-        map[note.id] = note
-        changed = true
+      if (isNewer(note)) {
+        pulled.push(await withStoredImages(note))
       }
     }
 
-    if (changed) {
-      noter.notes = Object.values(map)
-      noter.render()
+    // Keep the newest of each note, checked again: a note may have changed here meanwhile.
+    const changed = []
+
+    for (const note of pulled) {
+      if (isNewer(note)) {
+        const index = findIndex(note.id)
+        noter.notes.splice(index < 0 ? noter.notes.length : index, 1, note)
+        changed.push(note)
+      }
+    }
+
+    if (changed.length) {
       noter.save()
+
+      const workspace = currentWorkspace()
+      await ensureImagesSoon(changed.filter((note) => note.workspace === workspace))
+      noter.render()
     }
   }
 
@@ -607,9 +682,20 @@ noter.push = async () => {
   const { url, secret } = syncTarget()
 
   if (notes.length) {
+    // The server keeps notes as they were before images were stored apart: each image goes inline in the copy sent.
+    let sent
+
+    try {
+      sent = await Promise.all(notes.map(async (note) => ({ ...note, msg: await inlineImages(note.msg) })))
+    } catch (error) {
+      // push_date stays, so the next push sends these notes again.
+      logger.error('Note images could not be read for push', error)
+      return
+    }
+
     await fetch(url, {
       method: 'POST',
-      body: JSON.stringify({ notes }),
+      body: JSON.stringify({ notes: sent }),
       headers: {
         'Content-Type': 'application/json',
         'X-Secret': secret,
@@ -633,6 +719,32 @@ noter.clearTrash = () => {
   noter.notes = noter.notes.filter((note) => note.workspace !== TRASH || note.removeAt > now - TRASH_TTL)
 
   noter.save()
+}
+
+// Delete the stored images no note references, at most once per CLEAR_TRASH_COOLDOWN. The references come from the
+// notes themselves (one full read), not from anything derived from them. An image younger than a day stays: it may
+// have just been pasted in another tab whose note is not written yet.
+noter.gcImages = async () => {
+  const now = Date.now()
+
+  if (storage.last_gc_images > now - CLEAR_TRASH_COOLDOWN) {
+    return
+  }
+
+  storage.last_gc_images = now
+
+  try {
+    const local = await chrome.storage.local.get(null)
+    const notes = [...noteKeys(local).map((key) => local[key]), ...(Array.isArray(local.notes) ? local.notes : [])]
+    const used = new Set(notes.flatMap((note) => imageRefs(note?.msg)))
+    const stale = [...(await images.all())].filter(([hash, { at }]) => !used.has(hash) && at < now - DAY)
+
+    // A note of this tab may have taken one up since the read.
+    const inUse = new Set(noter.notes.flatMap((note) => imageRefs(note.msg)))
+    await images.remove(stale.map(([hash]) => hash).filter((hash) => !inUse.has(hash)))
+  } catch (error) {
+    logger.error('Note images cleanup failed', error)
+  }
 }
 
 /**
@@ -1383,7 +1495,7 @@ noter.boot = () => {
     storage.workspace = workspace
 
     noter.save()
-    await noter.ensureImages(noter.notes.filter((note) => note.workspace === workspace))
+    await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
     noter.render()
   })
 
@@ -1402,10 +1514,23 @@ noter.boot = () => {
   // Another tab changed notes. The changes are kept until the throttled handler runs, so none is dropped.
   const incoming = new Map()
 
-  const applyIncoming = () => {
+  const applyIncoming = async () => {
+    const changes = [...incoming]
     let changed = false
 
-    for (const [id, newValue] of incoming) {
+    incoming.clear()
+
+    // The writing tab stored its images before the note, so an inline one is rare (a tab that could not store it);
+    // it is stored here before the note is shown, in memory only. Echoes of this tab's own writes are not newer.
+    for (const change of changes) {
+      const local = change[1] && findNote(change[0])
+
+      if (change[1] && (!local || change[1].updatedAt > local.updatedAt)) {
+        change[1] = await withStoredImages(change[1])
+      }
+    }
+
+    for (const [id, newValue] of changes) {
       const index = findIndex(id)
       const local = noter.notes[index]
 
@@ -1427,9 +1552,9 @@ noter.boot = () => {
       }
     }
 
-    incoming.clear()
-
     if (changed) {
+      const workspace = currentWorkspace()
+      await ensureImagesSoon(noter.notes.filter((note) => note.workspace === workspace))
       noter.render()
     }
   }
@@ -1454,6 +1579,7 @@ noter.boot = () => {
     .fetch()
     .then(async () => {
       noter.clearTrash()
+      setTimeout(noter.gcImages, GC_DELAY)
       await noter.push()
       await noter.pull()
     })

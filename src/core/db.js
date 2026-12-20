@@ -1,6 +1,8 @@
 // The `sein` IndexedDB database: `media` (wallpaper images and videos, by slot) and `images` (images in notes, by
 // SHA-256 hash). Version 1 had only `media`: the upgrade adds whatever store is missing and keeps the others.
 // The database opens on the first call, so a boot that never needs it never touches IndexedDB.
+import logger from './logger'
+
 const DB_NAME = 'sein'
 const VERSION = 2
 const STORES = ['media', 'images']
@@ -19,8 +21,18 @@ const open = () => {
       }
     }
 
+    let settled = false
+
     request.onsuccess = () => {
       const db = request.result
+
+      // Opened after it was given up on (see onblocked): the next call opens it again.
+      if (settled) {
+        db.close()
+        return
+      }
+
+      settled = true
 
       // Let a newer version open: this tab opens it again on its next call.
       db.onversionchange = () => {
@@ -31,7 +43,17 @@ const open = () => {
       resolve(db)
     }
 
-    request.onerror = () => reject(request.error)
+    request.onerror = () => {
+      settled = true
+      reject(request.error)
+    }
+
+    // An older version is still open somewhere and does not close: fail now rather than wait for it.
+    request.onblocked = () => {
+      settled = true
+      logger.warning('IndexedDB open blocked by another connection')
+      reject(new Error('IndexedDB open blocked'))
+    }
   })
 
   // A failed open is retried by the next call.

@@ -697,6 +697,77 @@ describe('setting', () => {
     expect(stored.video.type).toBe('video/mp4')
   })
 
+  const PNG_DATA_URL =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+
+  const sha256 = async (blob) => {
+    const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  }
+
+  it('backup includes images as data URLs and leaves out the i: keys', async () => {
+    const image = new window.Blob(['img'], { type: 'image/png' })
+    const app = await bootApp({ images: { h1: { blob: image, at: 1 } }, rawLocalStorage: { 'i:1': '{"w":0}' } })
+    let blob = null
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => {
+      blob = b
+      return 'blob:backup'
+    })
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    await app.click('[click-emit="setting_backup"]')
+    await app.waitFor(() => blob)
+
+    const data = JSON.parse(await blob.text())
+    expect(data.images).toEqual({ h1: 'data:image/png;base64,aW1n' })
+    expect(data.storage['i:1']).toBeUndefined()
+    expect(data.storage.config).toBe(window.localStorage.config)
+  })
+
+  it('restore replaces images', async () => {
+    const app = await bootApp({
+      images: { stale: { blob: new window.Blob(['x'], { type: 'image/png' }), at: 1 } },
+      rawLocalStorage: { 'i:5': '{"w":0}' },
+    })
+    const hash = await sha256(
+      new window.Blob([Uint8Array.from(atob(PNG_DATA_URL.split(',')[1]), (c) => c.charCodeAt(0))]),
+    )
+
+    await restore(app, {
+      ...BACKUP_FIXTURE,
+      storage: { ...BACKUP_FIXTURE.storage, 'i:7': '{"w":1}' },
+      images: { [hash]: PNG_DATA_URL },
+    })
+
+    expect(window.alert).toHaveBeenCalledWith('Restore completed')
+    expect([...app.images.keys()]).toEqual([hash])
+    expect(app.images.get(hash).blob.type).toBe('image/png')
+    expect(window.localStorage['i:5']).toBeUndefined()
+    expect(window.localStorage['i:7']).toBeUndefined()
+  })
+
+  it('restore of a notes-only backup keeps images', async () => {
+    const image = new window.Blob(['x'], { type: 'image/png' })
+    const app = await bootApp({ images: { h1: { blob: image, at: 1 } } })
+
+    await restore(app, { notes: [makeNote({ msg: 'only notes' })] })
+
+    expect(window.alert).toHaveBeenCalledWith('Restore completed')
+    expect(app.images.get('h1').blob).toBe(image)
+  })
+
+  it('restore with a malformed image data URL touches nothing', async () => {
+    const image = new window.Blob(['x'], { type: 'image/png' })
+    const note = makeNote()
+    const app = await bootApp({ chromeLocal: { [`note_${note.id}`]: note }, images: { h1: { blob: image, at: 1 } } })
+
+    await restore(app, { ...BACKUP_FIXTURE, images: { h2: 'garbage' } })
+
+    expect(window.alert).toHaveBeenCalledWith('Invalid backup file')
+    expect(app.chrome.storage.local.data[`note_${note.id}`]).toEqual(note)
+    expect(app.images.get('h1').blob).toBe(image)
+  })
+
   it('restore of media without a video stores null', async () => {
     const app = await bootApp()
 

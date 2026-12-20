@@ -42,7 +42,11 @@ export const extractImages = async (msg) => {
   return { msg: html, refs: imageRefs(html), failed }
 }
 
-// The html to store for an editor: its own, less the `src` of its stored images.
+// An inline `src` (`data:`) is the image itself: it is kept wherever a stored image's `src` is dropped, so an image the
+// store lacks (one that could not be stored, or a pulled note whose image is still inline) is never lost.
+const isInline = (img) => img.getAttribute('src')?.startsWith('data:')
+
+// The html to store for an editor: its own, less the `src` of its stored images (an inline one stays).
 export const serialize = (editor) => {
   if (!editor.querySelector('img[data-img]')) {
     return editor.innerHTML
@@ -51,7 +55,9 @@ export const serialize = (editor) => {
   const template = parse(editor.innerHTML)
 
   for (const img of template.content.querySelectorAll('img[data-img]')) {
-    img.removeAttribute('src')
+    if (!isInline(img)) {
+      img.removeAttribute('src')
+    }
   }
 
   return template.innerHTML
@@ -59,7 +65,7 @@ export const serialize = (editor) => {
 
 const warned = new Set()
 
-// Show the stored images under `root` from `urls` (hash -> object URL). One not there keeps no `src`.
+// Show the stored images under `root` from `urls` (hash -> object URL). One not there keeps no `src`, unless inline.
 export const attachImages = (root, urls) => {
   for (const img of root.querySelectorAll('img[data-img]')) {
     const hash = img.getAttribute('data-img')
@@ -67,7 +73,7 @@ export const attachImages = (root, urls) => {
 
     if (url) {
       img.src = url
-    } else {
+    } else if (!isInline(img)) {
       img.removeAttribute('src')
 
       if (!warned.has(hash)) {
