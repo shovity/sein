@@ -297,18 +297,19 @@ event.on('setting_restore', () => {
         Object.assign(window.localStorage, Object.fromEntries(Object.entries(storage).filter(notIndex)))
       }
 
+      // Images first: a note is never written before the images it references.
+      for (const [hash, blob] of imageBlobs) {
+        if ((await images.put(blob)) !== hash) {
+          logger.warning('Restored note image has another hash than its key:', hash)
+        }
+      }
+
       if (local) {
         await chrome.storage.local.set(local)
       }
 
       for (const [slot, value] of blobs) {
         await media.put(slot, value)
-      }
-
-      for (const [hash, blob] of imageBlobs) {
-        if ((await images.put(blob)) !== hash) {
-          logger.warning('Restored note image has another hash than its key:', hash)
-        }
       }
 
       // `notes` is the format of older backups.

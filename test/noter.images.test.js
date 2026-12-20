@@ -73,16 +73,31 @@ describe('images in notes', () => {
     expect(app.objectUrls.get(img.getAttribute('src'))).toBe(file)
   })
 
-  it('pasting an image already stored keeps its first time', async () => {
+  it('pasting an image already stored keeps its blob and refreshes its time', async () => {
     const note = makeNote({ msg: 'text' })
     const file = new window.File([bytesOf(PNG_BASE64)], 'a.png', { type: 'image/png' })
+    const first = new window.File([bytesOf(PNG_BASE64)], 'first.png', { type: 'image/png' })
     const hash = await sha256(file)
-    const app = await boot([note], { images: { [hash]: { blob: file, at: 7 } } })
+    const app = await boot([note], { images: { [hash]: { blob: first, at: 7 } } })
 
     pasteFiles(app, note.id, [file])
     await app.waitFor(() => stored(app, note.id).msg.includes('data-img'))
 
-    expect(app.images.get(hash).at).toBe(7)
+    expect(app.images.get(hash).blob).toBe(first)
+    expect(app.images.get(hash).at).toBe(Date.now())
+  })
+
+  it('pasting an image stored within half a day keeps its time', async () => {
+    const note = makeNote({ msg: 'text' })
+    const file = new window.File([bytesOf(PNG_BASE64)], 'a.png', { type: 'image/png' })
+    const hash = await sha256(file)
+    const at = NOW - DAY / 4
+    const app = await boot([note], { images: { [hash]: { blob: file, at } } })
+
+    pasteFiles(app, note.id, [file])
+    await app.waitFor(() => stored(app, note.id).msg.includes('data-img'))
+
+    expect(app.images.get(hash).at).toBe(at)
   })
 
   it('pasted html with a data: image is converted', async () => {
@@ -311,6 +326,7 @@ describe('images in notes', () => {
 
   it('pasted html images are dropped when the note was removed meanwhile', async () => {
     const note = makeNote({ msg: '' })
+    const hash = await sha256(new Blob([bytesOf(PNG_BASE64)]))
     const app = await boot([note])
     const editor = editorOf(app, note.id)
 
@@ -320,7 +336,7 @@ describe('images in notes', () => {
     const remove = document.querySelector(`[click-emit="note_remove:${note.id}"]`)
     remove.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
 
-    await app.waitFor(() => app.images?.size === 1 && !app.noteEl(note.id))
+    await app.waitFor(() => app.images?.has(hash) && !app.noteEl(note.id), 200)
     for (let i = 0; i < 5; i++) {
       await new Promise((resolve) => setImmediate(resolve))
       await app.flush()
@@ -480,10 +496,54 @@ describe('images through sync', () => {
 
     const other = makeNote({ id: '9000', msg: '<img data-img="h9">', updatedAt: NOW })
     app.chrome.simulateExternalChange({ note_9000: { newValue: other } })
-    await app.advance(500)
 
+    // The first render that shows the note already has the image.
+    let firstSrc
+    const observer = new window.MutationObserver(() => {
+      const img = app.noteEl('9000')?.querySelector('img')
+      if (img && firstSrc === undefined) {
+        firstSrc = img.getAttribute('src')
+      }
+    })
+    observer.observe(document.querySelector('#note_box'), { childList: true, subtree: true })
+    await app.advance(500)
+    observer.disconnect()
+
+    expect(app.objectUrls.get(firstSrc)).toBe(blob)
     const img = editorOf(app, '9000').querySelector('img')
     expect(app.objectUrls.get(img.getAttribute('src'))).toBe(blob)
+  })
+
+  it('an inline image from another tab is shown and kept, not extracted in memory', async () => {
+    const app = await boot([makeNote()])
+    await app.advance(500)
+
+    const other = makeNote({ id: '9000', msg: `a<img src="${PNG_DATA_URL}">`, updatedAt: NOW })
+    app.chrome.simulateExternalChange({ note_9000: { newValue: other } })
+    await app.advance(500)
+
+    expect(editorOf(app, '9000').querySelector('img').getAttribute('src')).toBe(PNG_DATA_URL)
+    expect(app.images?.size ?? 0).toBe(0)
+
+    await app.typeInNote('9000', `${editorOf(app, '9000').innerHTML} b`)
+    expect(stored(app, '9000').msg).toContain(`src="${PNG_DATA_URL}"`)
+  })
+
+  it('a removal from another tab arriving while a change waits for images stays removed', async () => {
+    const app = await boot([makeNote()], {
+      // IndexedDB never opens: each render waits its full time for images.
+      beforeImport: () => vi.spyOn(indexedDB, 'open').mockImplementation(() => ({})),
+    })
+    await app.advance(500)
+
+    const other = makeNote({ id: '9000', msg: '<img data-img="h9">', updatedAt: NOW })
+    app.chrome.simulateExternalChange({ note_9000: { newValue: other } })
+    await app.advance(250)
+    app.chrome.simulateExternalChange({ note_9000: { oldValue: other } })
+    await app.advance(1000)
+
+    expect(app.renderedNoteIds()).not.toContain('9000')
+    expect(stored(app, '9000')).toBeUndefined()
   })
 })
 
@@ -524,6 +584,21 @@ describe('image gc', () => {
     await app.advance(10000)
 
     expect([...app.images.keys()].sort()).toEqual(['here', 'there', 'trash'])
+  })
+
+  it('an old image stored again survives gc', async () => {
+    const note = makeNote({ msg: 'text' })
+    const file = new window.File([bytesOf(PNG_BASE64)], 'a.png', { type: 'image/png' })
+    const hash = await sha256(file)
+    const app = await bootGc([note], { [hash]: { blob: file, at: OLD } })
+
+    // Pasted again, then taken out of the note before gc: gc sees no reference, but the image is fresh.
+    pasteFiles(app, note.id, [file])
+    await app.waitFor(() => stored(app, note.id).msg.includes('data-img'))
+    await app.typeInNote(note.id, 'text again')
+    await app.advance(10000)
+
+    expect(app.images.has(hash)).toBe(true)
   })
 
   it('gc runs at most once per cooldown', async () => {

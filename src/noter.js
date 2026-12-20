@@ -1514,21 +1514,32 @@ noter.boot = () => {
   // Another tab changed notes. The changes are kept until the throttled handler runs, so none is dropped.
   const incoming = new Map()
 
+  // One pass at a time: a pass waits for images before it renders, and changes that arrive meanwhile are applied by
+  // the same pass once it is done, in order. An inline image (from a tab that could not store it) is shown and kept as
+  // is: the boot migration stores it, so memory never references an image storage does not.
+  let applying = false
+
   const applyIncoming = async () => {
+    if (applying) {
+      return
+    }
+
+    applying = true
+
+    try {
+      while (incoming.size) {
+        await applyIncomingPass()
+      }
+    } finally {
+      applying = false
+    }
+  }
+
+  const applyIncomingPass = async () => {
     const changes = [...incoming]
     let changed = false
 
     incoming.clear()
-
-    // The writing tab stored its images before the note, so an inline one is rare (a tab that could not store it);
-    // it is stored here before the note is shown, in memory only. Echoes of this tab's own writes are not newer.
-    for (const change of changes) {
-      const local = change[1] && findNote(change[0])
-
-      if (change[1] && (!local || change[1].updatedAt > local.updatedAt)) {
-        change[1] = await withStoredImages(change[1])
-      }
-    }
 
     for (const [id, newValue] of changes) {
       const index = findIndex(id)
@@ -1571,7 +1582,9 @@ noter.boot = () => {
     }
 
     if (incoming.size) {
-      noter.call.sync.execute(applyIncoming)
+      noter.call.sync.execute(() =>
+        applyIncoming().catch((error) => logger.error('Notes from another tab failed', error)),
+      )
     }
   })
 

@@ -671,6 +671,30 @@ describe('setting', () => {
     expect(app.images.get('h1').blob).toBe(image)
   })
 
+  it('restore stores the images before it writes the notes', async () => {
+    const hash = await sha256(
+      new window.Blob([Uint8Array.from(atob(PNG_DATA_URL.split(',')[1]), (c) => c.charCodeAt(0))]),
+    )
+    const note = makeNote({ msg: `<img data-img="${hash}">` })
+    const app = await bootApp()
+    const { local } = app.chrome.storage
+    const original = local.set
+    const seen = []
+
+    vi.spyOn(local, 'set').mockImplementation((items, cb) => {
+      if (Object.keys(items).some((key) => key.startsWith('note_'))) {
+        seen.push(app.images?.has(hash) ?? false)
+      }
+      return original(items, cb)
+    })
+
+    await restore(app, { local: { [`note_${note.id}`]: note }, storage: {}, images: { [hash]: PNG_DATA_URL } })
+    await restore(app, { notes: [{ ...note, id: '42' }], images: { [hash]: PNG_DATA_URL } })
+
+    expect(window.alert).toHaveBeenCalledWith('Restore completed')
+    expect(seen).toEqual([true, true])
+  })
+
   it('restore with a malformed image data URL touches nothing', async () => {
     const image = new window.Blob(['x'], { type: 'image/png' })
     const note = makeNote()
