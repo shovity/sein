@@ -885,16 +885,67 @@ describe('wallpaper images are fitted to the maximized window', () => {
     })
   })
 
-  it('small image is not upscaled', async () => {
+  it('small image is kept as it is, not re-encoded', async () => {
     stubImaging()
     const app = await bootApp()
+    const file = imageOf(800, 600)
 
-    await upload(app, imageOf(800, 600))
+    await upload(app, file)
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('kept')
+  })
+
+  it('an image whose webp is not smaller is kept as it is', async () => {
+    stubImaging()
+    encode = () => new window.Blob(['a much larger webp'], { type: 'image/webp' })
+    const app = await bootApp()
+    const file = imageOf(4000, 2000)
+
+    await upload(app, file)
+
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('kept')
+  })
+
+  it('a zoomed-out page (devicePixelRatio below 1) fits at ratio 1', async () => {
+    stubImaging({ ratio: 0.8 })
+    const app = await bootApp()
+
+    await upload(app, imageOf(4000, 2000))
 
     const [, , , , , , , dw, dh] = draws.at(-1).args
-    expect(dw).toBeLessThanOrEqual(800)
-    expect(dh).toBeLessThanOrEqual(600)
-    expect(dw / dh).toBeCloseTo(1920 / 1040, 1)
+    expect([dw, dh]).toEqual([1920, 1040])
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('1920x1040')
+  })
+
+  it.each(['image/gif', 'image/svg+xml'])('uploaded %s is stored as it is', async (type) => {
+    stubImaging()
+    const decode = vi.fn(async (blob) => ({ ...blob.dims, close() {} }))
+    vi.stubGlobal('createImageBitmap', decode)
+    const app = await bootApp()
+    const file = imageOf(4000, 2000, type)
+
+    await upload(app, file)
+
+    expect(decode).not.toHaveBeenCalled()
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('kept')
+  })
+
+  it('an upload the browser cannot convert stores the original, marked failed', async () => {
+    stubImaging()
+    encode = () => null
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const app = await bootApp()
+    const file = imageOf(4000, 2000)
+
+    await upload(app, file)
+
+    expect(window.alert).not.toHaveBeenCalled()
+    expect(app.idb.get(3).image).toBe(file)
+    expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('failed')
   })
 
   const seeded = (image, video = null, extra = {}) => ({
@@ -933,6 +984,50 @@ describe('wallpaper images are fitted to the maximized window', () => {
 
     expect(app.idb.get(3).image).toBe(original)
     expect(app.chrome.storage.local.data.wallpapers[3].fit).toBe('failed')
+  })
+
+  it.each(['image/gif', 'image/svg+xml'])('an existing %s slot is marked kept, never converted', async (type) => {
+    stubImaging()
+    const original = imageOf(4000, 2000, type)
+    const app = await bootApp(seeded(original))
+
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].fit === 'kept')
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(original)
+  })
+
+  it('an existing slot that already fits is marked kept and not rewritten', async () => {
+    stubImaging()
+    const original = imageOf(1280, 720)
+    const app = await bootApp(seeded(original))
+
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].fit === 'kept')
+
+    expect(draws).toEqual([])
+    expect(app.idb.get(3).image).toBe(original)
+  })
+
+  it('a storage error leaves the slot unmarked, so a later boot converts it', async () => {
+    stubImaging()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const original = imageOf(4000, 2000)
+    const failOpen = () =>
+      vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+        const request = { error: new Error('open failed') }
+        queueMicrotask(() => request.onerror?.({ target: request }))
+        return request
+      })
+    const first = await bootApp({ ...seeded(original), beforeImport: failOpen })
+
+    await first.waitFor(() => error.mock.calls.length > 0)
+    await first.flush()
+
+    expect(first.chrome.storage.local.data.wallpapers[3].fit).toBeUndefined()
+    expect(first.idb.get(3).image).toBe(original)
+
+    const second = await bootApp(seeded(original))
+    await second.waitFor(() => second.chrome.storage.local.data.wallpapers[3].fit === '1920x1040')
   })
 
   it('a failing slot does not block the next one', async () => {

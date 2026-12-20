@@ -4,7 +4,7 @@ import media from './core/media'
 import preload from './core/preload'
 import util from './core/util'
 import { dataUrlToBlob } from './core/dataUrl'
-import fitImage, { targetSize, canFitBlob, fitKey } from './core/fitImage'
+import fitImage, { targetSize, canFitBlob, fitKey, keepsOriginal, FIT_KEPT, FIT_FAILED } from './core/fitImage'
 
 const DEFAULT_WALLPAPERS = [
   { url: 'img/w0.jpg', video: 'video/w0.mp4', active: true },
@@ -16,8 +16,6 @@ const DEFAULT_WALLPAPERS = [
 const PLACEHOLDER = { url: 'img/placeholder.png', editbale: true }
 const SLOTS = 12
 const VIDEO_KEY = /^wallpaper_videos_/
-// Marker in a slot's `fit`: the conversion failed, the original image stays.
-const FIT_FAILED = 'failed'
 
 const wallpaper = {}
 
@@ -244,7 +242,19 @@ wallpaper.fitOne = async () => {
       return await mark(FIT_FAILED)
     }
 
-    const image = await fitImage(value.image, size)
+    if (keepsOriginal(value.image)) {
+      return await mark(FIT_KEPT)
+    }
+
+    let image
+
+    try {
+      image = await fitImage(value.image, size)
+    } catch (error) {
+      // The image cannot be decoded or encoded: the original stays, and the slot is skipped from now on.
+      logger.error(`Wallpaper slot ${slot} image conversion failed`, error)
+      return await mark(FIT_FAILED)
+    }
 
     // The user may have replaced or cleared the slot while the image was converted: then drop the result.
     const latest = await media.get(slot)
@@ -253,13 +263,16 @@ wallpaper.fitOne = async () => {
       return
     }
 
+    // Nothing to gain (it already fits, or the WebP is not smaller): the original stays as it is.
+    if (image === value.image) {
+      return await mark(FIT_KEPT)
+    }
+
     await media.put(slot, { image, video: value.video ?? null })
     await mark(fitKey(size))
   } catch (error) {
+    // A storage error (IndexedDB blocked or failing): the slot is left as it is, and a later boot tries again.
     logger.error(`Wallpaper slot ${slot} image conversion failed`, error)
-
-    // The original stays; the slot is skipped from now on (`fit` is a marker, not a size).
-    await mark(FIT_FAILED).catch(() => {})
   }
 }
 

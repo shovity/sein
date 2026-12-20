@@ -185,7 +185,8 @@ describe('images in notes', () => {
     expect(msg).not.toContain('data:')
     expect(msg).not.toContain('blob:')
     expect(msg).toMatch(/^a<img data-img="[0-9a-f]{64}">b<img data-img="[0-9a-f]{64}">$/)
-    expect(updatedAt).toBeGreaterThan(note.updatedAt)
+    // The same note in its stored form, not an edit: sync must not take it for one.
+    expect(updatedAt).toBe(note.updatedAt)
     expect(sizesAtSet).toEqual([2])
 
     // The board shows the images, now from the store.
@@ -222,6 +223,42 @@ describe('images in notes', () => {
     expect(msg).toContain(`data-img="${[...app.images.keys()][0]}"`)
     expect(msg).not.toContain(PNG_DATA_URL)
     expect(errors).toHaveBeenCalled()
+  })
+
+  it('a migrated note is not an edit: push does not send it, and a newer server copy wins at pull', async () => {
+    const note = makeNote({ msg: `a<img src="${PNG_DATA_URL}">`, updatedAt: NOW - DAY })
+    const server = { ...note, msg: 'edited on another device', updatedAt: NOW - 60e3 }
+    const app = await boot([note], {
+      localStorage: {
+        last_clear_trash: NOW,
+        config: { log_level: 'error', number_of_workspace: 2, sync_url: SYNC_URL },
+        push_date: NOW - 3600e3,
+        pull_date: NOW - 3600e3,
+      },
+      fetch: { GET: { data: [{ raw: server }] } },
+    })
+
+    await app.waitFor(() => stored(app, note.id).msg === server.msg)
+
+    expect(stored(app, note.id)).toEqual(server)
+    expect(app.fetch.requests.filter((r) => r.method === 'POST')).toEqual([])
+    expect(editorOf(app, note.id).innerHTML).toBe(server.msg)
+  })
+
+  it('a loaded note still holding an inline image is migrated in the background of a boot with an index', async () => {
+    const note = makeNote({ msg: `a<img src="${PNG_DATA_URL}">` })
+    const app = await boot([note], {
+      localStorage: { last_clear_trash: NOW, [`i:${note.id}`]: { w: 0, u: note.updatedAt } },
+    })
+
+    await app.waitFor(() => stored(app, note.id).msg.includes('data-img'))
+
+    const { msg, updatedAt } = stored(app, note.id)
+    expect(app.images.size).toBe(1)
+    expect(msg).toBe(`a<img data-img="${[...app.images.keys()][0]}">`)
+    expect(updatedAt).toBe(note.updatedAt)
+    expect(app.ls(`i:${note.id}`)).toEqual({ w: 0, u: note.updatedAt, img: [...app.images.keys()] })
+    expect(editorOf(app, note.id).querySelector('img').getAttribute('src')).toMatch(/^blob:sein\//)
   })
 
   it('migration is idempotent', async () => {

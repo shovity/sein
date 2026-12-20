@@ -353,9 +353,10 @@ describe('notes index', () => {
     const a = makeNote({ workspace: 0, updatedAt: NOW - 7200e3 })
     const other = makeNote({ workspace: 1, msg: 'local', updatedAt: NOW - 1800e3 })
     const stale = makeNote({ workspace: 1, msg: 'local stale', updatedAt: NOW - 1800e3 })
+    const bystander = makeNote({ workspace: 1, msg: 'not pulled', updatedAt: NOW - DAY })
     const incoming = { ...other, msg: 'server', updatedAt: NOW - 60e3 }
     const app = await boot({
-      notes: [a, other, stale],
+      notes: [a, other, stale, bystander],
       localStorage: { config: SYNC_CONFIG, push_date: NOW, pull_date: NOW - 3600e3 },
       fetch: { GET: { data: [{ raw: incoming }, { raw: { ...stale, msg: 'older', updatedAt: NOW - DAY } }] } },
       beforeImport: holdIdle,
@@ -370,14 +371,16 @@ describe('notes index', () => {
     expect(app.ls(`i:${other.id}`)).toEqual(entryOf(incoming))
     expect(data[`note_${stale.id}`].msg).toBe('local stale')
     expect(app.renderedNoteIds()).toEqual([a.id])
-    expect(readKeys(app)).not.toContain(`note_${other.id}`)
+    // Only the pulled note of a workspace not loaded is read (to check it against its stored copy).
+    expect(readKeys(app)).toContain(`note_${other.id}`)
+    expect(readKeys(app)).not.toContain(`note_${bystander.id}`)
 
     await runIdle(app)
     await app.click('#btn_switch_workspace')
     expect(app.noteEl(other.id).querySelector('.note-editor').innerHTML).toBe('server')
   })
 
-  it('clearTrash purges by index without loading the trash', async () => {
+  it('clearTrash reads only the expired candidates the index lists, never the whole trash', async () => {
     const a = makeNote({ workspace: 0 })
     const old = makeNote({ workspace: TRASH, removeAt: NOW - 31 * DAY })
     const recent = makeNote({ workspace: TRASH, removeAt: NOW - 29 * DAY })
@@ -389,8 +392,83 @@ describe('notes index', () => {
     expect(app.ls(`i:${old.id}`)).toBeUndefined()
     expect(data[`note_${recent.id}`]).toEqual(recent)
     expect(app.ls(`i:${recent.id}`)).toEqual(entryOf(recent))
-    expect(readKeys(app)).not.toContain(`note_${old.id}`)
+    expect(readKeys(app)).toContain(`note_${old.id}`)
     expect(readKeys(app)).not.toContain(`note_${recent.id}`)
+  })
+
+  it('clearTrash keeps a note the index wrongly lists as expired trash, and fixes its entry', async () => {
+    const a = makeNote({ workspace: 0 })
+    // Restored from the trash, but its entry was never rewritten (a tab closed between the two writes).
+    const restored = makeNote({ workspace: 0, msg: 'restored', updatedAt: NOW - DAY })
+    const app = await boot({
+      notes: [a, restored],
+      localStorage: {
+        last_clear_trash: NOW - 2 * DAY,
+        [`i:${restored.id}`]: { w: TRASH, u: NOW - 40 * DAY, r: NOW - 40 * DAY },
+      },
+      beforeImport: holdIdle,
+    })
+    await app.advance(100)
+
+    const { data } = app.chrome.storage.local
+    expect(data[`note_${restored.id}`]).toEqual(restored)
+    expect(removedKeys(app)).not.toContain(`note_${restored.id}`)
+    expect(app.ls(`i:${restored.id}`)).toEqual(entryOf(restored))
+  })
+
+  it('pull never replaces a stored note of an unloaded workspace with an older server copy', async () => {
+    const a = makeNote({ workspace: 0 })
+    const local = makeNote({ workspace: 1, msg: 'local newer', updatedAt: NOW - 60e3 })
+    const older = { ...local, msg: 'server older', updatedAt: NOW - 600e3 }
+    const app = await boot({
+      notes: [a, local],
+      localStorage: {
+        config: SYNC_CONFIG,
+        push_date: NOW,
+        pull_date: NOW - 3600e3,
+        // Stale: a write whose entry was never updated.
+        [`i:${local.id}`]: { w: 1, u: NOW - DAY },
+      },
+      fetch: { GET: { data: [{ raw: older }] } },
+      beforeImport: holdIdle,
+    })
+
+    const { data } = app.chrome.storage.local
+    expect(data[`note_${local.id}`]).toEqual(local)
+    expect(app.ls(`i:${local.id}`)).toEqual(entryOf(local))
+  })
+
+  it('a failed index write drops the old entry instead of leaving it wrong', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const note = makeNote({ workspace: 0, msg: 'before' })
+    const app = await boot({ notes: [note], beforeImport: holdIdle })
+    expect(app.ls(`i:${note.id}`)).toEqual(entryOf(note))
+
+    // localStorage out of quota for index writes.
+    const real = window.localStorage
+    const full = new Proxy(real, {
+      get: (target, key) => (typeof target[key] === 'function' ? target[key].bind(target) : target[key]),
+      set: (target, key, value) => {
+        if (String(key).startsWith('i:')) {
+          throw new DOMException('full', 'QuotaExceededError')
+        }
+        target[key] = value
+        return true
+      },
+    })
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', { configurable: true, get: () => full })
+
+    try {
+      await app.typeInNote(note.id, 'after')
+      await app.flush()
+    } finally {
+      Object.defineProperty(window, 'localStorage', descriptor)
+    }
+
+    expect(app.chrome.storage.local.data[`note_${note.id}`].msg).toBe('after')
+    expect(app.ls(`i:${note.id}`)).toBeUndefined()
+    warn.mockRestore()
   })
 
   it('wallpaper legacy check uses getKeys', async () => {

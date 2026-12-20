@@ -168,8 +168,16 @@ const withStoredImages = async (note) => {
   return msg === note.msg ? note : { ...note, msg }
 }
 
-// Store the inline (`data:`) images of every note and reference them instead (once, for notes from before images were
-// stored apart). Each note is rewritten only after its images are stored, and only if it has not changed meanwhile.
+// Have flush write a note that changed form but not content (its images stored apart). Its updatedAt is kept: sync
+// must never take the rewrite for an edit, which would let this copy win over newer edits made elsewhere. The entry
+// stays in `saved` (only its value is cleared), so a removal from another tab meanwhile still applies here.
+const rewrite = (note) => {
+  noter.saved.set(String(note.id), undefined)
+}
+
+// Store the inline (`data:`) images of the loaded notes and reference them instead (notes from before images were
+// stored apart, or whose image could not be stored then): at a full boot, and in the background of every boot. Each
+// note is rewritten only after its images are stored, and only if it has not changed meanwhile.
 const migrateImages = async () => {
   const migrated = []
 
@@ -179,7 +187,7 @@ const migrateImages = async () => {
 
     if (result.msg !== msg && note?.msg === msg) {
       note.msg = result.msg
-      touch(note)
+      rewrite(note)
       migrated.push(note)
     }
   }
@@ -479,6 +487,17 @@ const background = async () => {
     await reconcile()
   } catch (error) {
     logger.error('Notes index check failed', error)
+  }
+
+  // A full boot has just run it (noter.load).
+  if (preload().full) {
+    return
+  }
+
+  try {
+    await migrateImages()
+  } catch (error) {
+    logger.error('Note images migration failed', error)
   }
 }
 
@@ -969,8 +988,24 @@ noter.pull = async () => {
 
     if (unloaded.length) {
       try {
-        await chrome.storage.local.set(Object.fromEntries(unloaded.map((note) => [NOTE_PREFIX + note.id, note])))
-        unloaded.forEach(indexStored)
+        // Checked against the stored copies, not the index (a cache, maybe stale): a stored copy as new or newer
+        // stays, and its index entry is fixed.
+        const stored = await chrome.storage.local.get(unloaded.map((note) => NOTE_PREFIX + note.id))
+        const newer = unloaded.filter((note) => {
+          const local = stored[NOTE_PREFIX + note.id]
+
+          if (local?.updatedAt >= note.updatedAt) {
+            indexStored(local)
+            return false
+          }
+
+          return true
+        })
+
+        if (newer.length) {
+          await chrome.storage.local.set(Object.fromEntries(newer.map((note) => [NOTE_PREFIX + note.id, note])))
+          newer.forEach(indexStored)
+        }
       } catch (error) {
         // pull_date stays, so the next pull brings them again.
         logger.error('Pulled notes could not be saved', error)
@@ -1049,8 +1084,10 @@ noter.push = async () => {
 }
 
 // Purge notes that have been in the trash for over TRASH_TTL, at most once per CLEAR_TRASH_COOLDOWN. The trash is
-// not read for it: notes not loaded are found by the index (`r`, their removeAt).
-noter.clearTrash = () => {
+// not loaded for it: the index (`r`, their removeAt) names the candidates not in memory, and only those are read. A
+// note is purged only if its stored copy is expired trash (the index may be stale: a note restored from the trash
+// whose entry was not written); the entries of the others are fixed by the read.
+noter.clearTrash = async () => {
   const now = Date.now()
 
   if (storage.last_clear_trash > now - CLEAR_TRASH_COOLDOWN) {
@@ -1059,21 +1096,41 @@ noter.clearTrash = () => {
 
   storage.last_clear_trash = now
 
-  const expired = (workspace, removeAt) => workspace === TRASH && !(removeAt > now - TRASH_TTL)
+  const expired = (note) => note?.workspace === TRASH && !(note.removeAt > now - TRASH_TTL)
+  const purge = (id) => {
+    const index = findIndex(id)
 
-  for (const note of noter.notes) {
-    if (expired(note.workspace, note.removeAt)) {
-      noter.deleted.add(String(note.id))
+    if (index >= 0) {
+      noter.notes.splice(index, 1)
     }
+
+    noter.deleted.add(String(id))
   }
 
-  for (const [id, entry] of noteIndex.entries()) {
-    if (expired(entry.w, entry.r) && !findNote(id)) {
-      noter.deleted.add(id)
-    }
-  }
+  noter.notes.filter(expired).forEach((note) => purge(note.id))
 
-  noter.notes = noter.notes.filter((note) => !expired(note.workspace, note.removeAt))
+  try {
+    await track(async () => {
+      const listed = new Map(
+        [...noteIndex.entries()].filter(
+          ([id, entry]) => expired({ workspace: entry.w, removeAt: entry.r }) && !findNote(id),
+        ),
+      )
+
+      for (const read of await readNotes(listed)) {
+        const id = String(read.id)
+        // Changed by another tab since the read, or loaded here meanwhile: that copy decides.
+        const latest = changedDuringRead.has(id) ? changedDuringRead.get(id) : read
+        const loaded = findNote(id)
+
+        if (expired(latest) && (!loaded || expired(loaded))) {
+          purge(id)
+        }
+      }
+    })
+  } catch (error) {
+    logger.error('Trash could not be read', error)
+  }
 
   noter.save()
 }
@@ -1886,7 +1943,7 @@ noter.boot = () => {
 
   // One pass at a time: a pass waits for images before it renders, and changes that arrive meanwhile are applied by
   // the same pass once it is done, in order. An inline image (from a tab that could not store it) is shown and kept as
-  // is: the boot migration stores it, so memory never references an image storage does not.
+  // is: the images migration (boot, background) stores it, so memory never references an image storage does not.
   let applying = false
 
   const applyIncoming = async () => {

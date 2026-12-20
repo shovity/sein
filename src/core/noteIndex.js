@@ -62,8 +62,15 @@ const noteIndex = {
         window.localStorage[key] = raw
       }
     } catch (error) {
-      // Out of quota: the note is unindexed, which the background check reads and indexes again.
+      // Out of quota: the old entry, now wrong, goes. The note is then unindexed, which the background check reads and
+      // indexes again.
       logger.warning('Notes index write failed', error)
+
+      try {
+        window.localStorage.removeItem(key)
+      } catch {
+        // Nothing more to do: the next read of the note fixes its entry.
+      }
     }
   },
 

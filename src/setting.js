@@ -5,7 +5,15 @@ import wallpaper from './wallpaper'
 import media from './core/media'
 import images from './core/images'
 import logger from './core/logger'
-import fitImage, { targetSize, isValidSize, canFitBlob, fitKey } from './core/fitImage'
+import fitImage, {
+  targetSize,
+  isValidSize,
+  canFitBlob,
+  fitKey,
+  keepsOriginal,
+  FIT_KEPT,
+  FIT_FAILED,
+} from './core/fitImage'
 import { blobToDataUrl, dataUrlToBlob } from './core/dataUrl'
 
 const SLOTS = 12
@@ -99,7 +107,8 @@ setting.toggle = (state = !setting.isOpen) => {
 
 // Store the picture (and video, or null) of wallpaper slot `index`, then point its metadata at it and show it on its
 // preview. The metadata changes only after the Blobs are written.
-// `fit` ('<w>x<h>') marks an image already cropped and compressed to that size.
+// `fit` ('<w>x<h>') marks an image already cropped and compressed to that size; 'kept' and 'failed' mark an original
+// that stays as it is.
 const saveWallpaper = async (index, value, preview, fit) => {
   await media.put(index, value)
 
@@ -368,10 +377,23 @@ event.on('setting_wallpaper_edit', (index, { target }) => {
     if (file.type.startsWith('image/')) {
       try {
         // Without a known screen size the original is kept (and converted by a later boot).
-        const canFit = canFitBlob(target)
-        const image = canFit ? await fitImage(file, target) : file
+        let image = file
+        let fit
 
-        return await saveWallpaper(index, { image, video: null }, preview, canFit && fitKey(target))
+        if (keepsOriginal(file)) {
+          fit = FIT_KEPT
+        } else if (canFitBlob(target)) {
+          try {
+            image = await fitImage(file, target)
+            fit = image === file ? FIT_KEPT : fitKey(target)
+          } catch (error) {
+            // The browser cannot convert it: the original is stored as it is.
+            logger.warning('Wallpaper image kept as it is', error)
+            fit = FIT_FAILED
+          }
+        }
+
+        return await saveWallpaper(index, { image, video: null }, preview, fit)
       } catch (error) {
         logger.error('Cannot save the image wallpaper', error)
         return alert('Cannot read this image')
