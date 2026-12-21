@@ -2,3 +2,6 @@
 .vscode
 node_modules
 coverage
+
+# Packaged extension zips for the Chrome Web Store
+release/
