@@ -103,7 +103,7 @@ tối đa khoảng nửa màn hình, cuộn bên trong, dòng đang chọn luôn
 - Chuẩn hoá: `normalize('NFD')`, bỏ dấu kết hợp, `đ`→`d`, chữ thường.
 - Điểm: khớp liền một chuỗi con thắng khớp rời; khớp ở đầu từ, ở đầu tiêu đề được cộng điểm; khớp tiêu đề thắng khớp
   URL hay thân note. Không khớp thì loại.
-- Mỗi nhóm hiện tối đa 5 bookmark, 8 note, 5 lệnh, xếp theo điểm rồi theo `editedAt` (note).
+- Mỗi nhóm hiện tối đa 10 bookmark, 5 note, 3 lệnh (người dùng chọn; ở chế độ `>` thì hiện mọi lệnh khớp), xếp theo điểm rồi theo `editedAt` (note).
 
 ### Mốc sửa nội dung (`editedAt`)
 
@@ -135,7 +135,7 @@ dùng nó thì sau một lần Sort, “Recent notes” chỉ là các note củ
 - Chữ trên giao diện bằng tiếng Anh (“No results”, “Recent notes”, “New note”) để khớp với phần còn lại của app; mockup
   dùng tiếng Việt chỉ để minh hoạ.
 - Lệnh cũng hiện trong tìm kiếm thường (nhóm cuối), không chỉ khi gõ `>`.
-- Số dòng tối đa mỗi nhóm, thứ tự nhóm ở ô trống (Most visited trước), Ctrl+P lần nữa để đóng.
+- Thứ tự nhóm ở ô trống (Most visited trước), Ctrl+P lần nữa để đóng.
 - Lệnh “Trash” vẫn có (chuyển sang xem thùng rác), dù note trong thùng rác không được tìm.
 - Nhãn workspace đánh số từ 0 như chip của menu chuột phải: `WS 1` là workspace 1.
 - Note ở workspace từ `number_of_workspace` trở lên (sau khi giảm số workspace) vẫn được tìm thấy, với nhãn số của nó.
