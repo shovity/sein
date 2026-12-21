@@ -652,3 +652,42 @@ describe('palette: review fixes', () => {
     expect(kinds().filter((k) => k === 'note').length).toBeGreaterThan(0)
   })
 })
+
+describe('palette: note snippets', () => {
+  const snippet = (i = 0) => rows()[i].querySelector('.palette-snippet')
+
+  it('a match in the body of a note shows its line, highlighted, after the title', async () => {
+    const note = makeNote({ msg: 'Server notes<br>cron at 03:00<div>logs in /var/log/sein</div>' })
+    const app = await boot({ notes: [note] })
+
+    await search(app, '/var/log')
+    expect(titles()).toEqual(['Server notes'])
+    expect(snippet().textContent).toBe('logs in /var/log/sein')
+    expect([...snippet().querySelectorAll('mark')].map((el) => el.textContent)).toEqual(['/var/log'])
+  })
+
+  it('a long line is cut before the match', async () => {
+    const long = `${'word '.repeat(30)}needle and more`
+    const note = makeNote({ msg: `Title<br>${long}` })
+    const app = await boot({ notes: [note] })
+
+    await search(app, 'needle')
+    expect(snippet().textContent.startsWith('…')).toBe(true)
+    expect(snippet().textContent.endsWith('needle and more')).toBe(true)
+    expect(snippet().querySelector('mark').textContent).toBe('needle')
+  })
+
+  it('a match in the title shows no snippet', async () => {
+    const note = makeNote({ msg: 'needle here<br>and a needle there' })
+    const app = await boot({ notes: [note] })
+
+    await search(app, 'needle')
+    expect(marks()).toEqual(['needle'])
+    expect(snippet()).toBeNull()
+  })
+
+  it('the input asks for bookmarks, notes and commands', async () => {
+    await boot()
+    expect(input().placeholder).toBe('Search bookmarks, notes and commands')
+  })
+})

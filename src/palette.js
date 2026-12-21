@@ -130,7 +130,30 @@ const commands = () => {
 
 const favicon = (url) => `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(url)}&size=32`
 
-const title = (text, found) => highlight(text, found?.ranges, escapeHtml)
+// The title as html, the match highlighted when it is in the title (the first field).
+const title = (text, found) => highlight(text, found?.field === 0 ? found.ranges : [], escapeHtml)
+
+// Characters kept before a match in the body, when its line is cut.
+const SNIPPET_LEAD = 24
+
+// The line of a note's text where the match is, as html with the match highlighted; cut before the match when long.
+const snippet = (text, ranges) => {
+  const [start] = ranges[0]
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+  const lineEnd = text.indexOf('\n', start) < 0 ? text.length : text.indexOf('\n', start)
+  let from = lineStart
+
+  while (from < start && /\s/.test(text[from])) {
+    from++
+  }
+
+  const cut = start - from > SNIPPET_LEAD
+  const at = cut ? start - SNIPPET_LEAD : from
+  const line = text.slice(at, lineEnd).trimEnd()
+  const shifted = ranges.filter(([s, e]) => s >= at && e <= at + line.length).map(([s, e]) => [s - at, e - at])
+
+  return (cut ? '…' : '') + highlight(line, shifted, escapeHtml)
+}
 
 const bookmarkRow = (site, found) => ({
   kind: 'bookmark',
@@ -140,10 +163,11 @@ const bookmarkRow = (site, found) => ({
   icon: `<img src="${escapeHtml(favicon(site.url))}" alt="">`,
 })
 
-const noteRow = ({ note, title: text }, found) => ({
+const noteRow = ({ note, title: text, text: body }, found) => ({
   kind: 'note',
   id: String(note.id),
   title: title(text, found),
+  snippet: found?.field === 1 ? snippet(body, found.ranges) : '',
   sub: `WS ${note.workspace}`,
   icon: ICON_NOTE,
 })
@@ -181,7 +205,7 @@ const best = (query, fields) => {
     const result = match(query, text, loose)
 
     if (result && (!found || result.score * weight > found.score)) {
-      found = { score: result.score * weight, ranges: i === 0 ? result.ranges : [] }
+      found = { score: result.score * weight, field: i, ranges: result.ranges }
     }
   })
 
@@ -308,6 +332,7 @@ const rowHtml = (row, index) => `
     data-id="${escapeHtml(row.id)}" data-index="${index}">
     <span class="palette-icon">${row.icon}</span>
     <span class="palette-title">${row.title}</span>
+    ${row.snippet ? `<span class="palette-snippet">${row.snippet}</span>` : ''}
     <span class="palette-sub">${row.sub}</span>
   </div>`
 

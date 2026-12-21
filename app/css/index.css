@@ -801,6 +801,10 @@ body {
   transform: translateX(-50%);
   width: 620px;
   max-width: calc(100vw - 32px);
+  /* As tall as the screen allows, the same space kept below as above. */
+  max-height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
   border-radius: 14px;
   overflow: hidden;
   background: rgba(30, 34, 40, 0.82);
@@ -836,9 +840,32 @@ body {
 }
 
 #palette_list {
-  max-height: 50vh;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding-bottom: 6px;
+}
+
+#palette_list::-webkit-scrollbar {
+  width: 10px;
+}
+
+#palette_list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#palette_list::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.18) padding-box;
+}
+
+#palette_list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3) padding-box;
+}
+
+#palette_list::-webkit-scrollbar-button {
+  display: none;
 }
 
 .palette-group {
@@ -889,6 +916,31 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A match in the body of a note: its line, after the title. */
+.palette-title:has(+ .palette-snippet) {
+  flex: 0 1 auto;
+  max-width: 45%;
+}
+
+.palette-snippet {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: #8e98a3;
+}
+
+.palette-snippet mark {
+  background: none;
+  color: #e8eaed;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 2px;
 }
 
 .palette-title mark {
