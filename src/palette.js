@@ -9,10 +9,32 @@ import noter from './noter'
 
 const TRASH = -1
 
-// What the empty input shows.
+// What the empty input shows at least; a taller window shows more (see emptyCounts).
 const EMPTY_SITES = 10
 const EMPTY_NOTES = 5
 const EMPTY_COMMANDS = 3
+
+// The share of the rows past the commands that goes to Most visited when the window is taller.
+const SITES_SHARE = 0.6
+
+// Heights in the list (px, see #palette in index.css): a row, a group heading, and what is not the list (the space
+// kept above and below the box, the input, the footer, the list's padding).
+const ROW_HEIGHT = 34
+const GROUP_HEIGHT = 27
+const FRAME_HEIGHT = 240
+
+// How many rows fit in the list with `groups` headings, in the window as it is now.
+const rowsThatFit = (groups) =>
+  Math.floor((document.documentElement.clientHeight - FRAME_HEIGHT - groups * GROUP_HEIGHT) / ROW_HEIGHT)
+
+// The empty input: Most visited and Recent notes share the rows past the commands, Most visited about 60%, the notes
+// taking what it does not fill; never fewer than the minimums.
+const emptyCounts = (siteCount) => {
+  const rest = rowsThatFit(3) - EMPTY_COMMANDS
+  const sitesShown = Math.min(siteCount, Math.max(EMPTY_SITES, Math.ceil(rest * SITES_SHARE)))
+
+  return { sites: sitesShown, notes: Math.max(EMPTY_NOTES, rest - sitesShown), commands: EMPTY_COMMANDS }
+}
 
 const palette = { isOpen: false }
 
@@ -184,9 +206,12 @@ const KINDS = ['bookmark', 'note', 'command']
 const LABELS = { bookmark: 'Bookmarks', note: 'Notes', command: 'Commands' }
 const PLURAL = { bookmark: 'bookmarks', note: 'notes', command: 'commands' }
 
-// Rows shown at most while searching, and the least a group with results keeps of them.
+// Rows shown while searching: what fits (up to 3 headings and 2 `+N more` rows), never fewer than TOTAL; and the
+// least a group with results keeps of them.
 const TOTAL = 12
 const MIN = 2
+
+const resultRows = () => Math.max(TOTAL, rowsThatFit(3) - 2)
 
 // Groups opened in full through their `+N more` row, until the query changes.
 let expanded = new Set()
@@ -246,7 +271,7 @@ const find = (query) => {
   return { bookmark: sortFound(bookmarkHits), note: sortFound(noteHits), command: sortFound(commandHits) }
 }
 
-// How many rows each group shows: the TOTAL best over all groups, each group with results keeping at least MIN (or
+// How many rows each group shows: the resultRows() best over all groups, each group with results keeping at least MIN (or
 // all it has) by taking from the largest.
 const allocate = (found) => {
   const all = KINDS.flatMap((kind) => found[kind].map((hit) => ({ kind, score: hit.found.score })))
@@ -254,7 +279,7 @@ const allocate = (found) => {
 
   all
     .sort((a, b) => b.score - a.score)
-    .slice(0, TOTAL)
+    .slice(0, resultRows())
     .forEach(({ kind }) => counts[kind]++)
 
   for (const kind of KINDS) {
@@ -288,17 +313,18 @@ const sections = () => {
   const text = window.palette_input.value.trim()
 
   if (!text) {
+    const counts = emptyCounts(sites.length)
     const recent = searchableNotes()
       .sort((a, b) => edited(b.note) - edited(a.note))
-      .slice(0, EMPTY_NOTES)
+      .slice(0, counts.notes)
 
     return [
-      { label: 'Most visited', rows: sites.slice(0, EMPTY_SITES).map((site) => bookmarkRow(site)) },
+      { label: 'Most visited', rows: sites.slice(0, counts.sites).map((site) => bookmarkRow(site)) },
       { label: 'Recent notes', rows: recent.map((item) => noteRow(item)) },
       {
         label: 'Commands',
         rows: commands()
-          .slice(0, EMPTY_COMMANDS)
+          .slice(0, counts.commands)
           .map((command) => commandRow(command)),
       },
     ]

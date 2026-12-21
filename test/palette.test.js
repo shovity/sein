@@ -332,19 +332,20 @@ describe('palette: search', () => {
     expect(groups()).toEqual(['Bookmarks', 'Notes', 'Commands'])
   })
 
-  it('shows 12 rows in all, at least 2 per group, with +N more', async () => {
+  // A 900px tall window fits 15 result rows.
+  it('shows the rows that fit (15 at 900px), at least 2 per group, with +N more', async () => {
     const marks20 = [...Array(20).keys()].map((n) => ({ url: `https://b${n}.test/`, title: `qz bookmark ${n}` }))
     const notes = [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}` }))
     const app = await boot({ notes, bookmarkTree: tree(marks20) })
 
     await search(app, 'qz')
-    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(10)
+    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(13)
     expect(kinds().filter((k) => k === 'note')).toHaveLength(2)
     expect(
       rows()
         .filter((el) => el.dataset.kind === 'more')
         .map((el) => el.textContent.trim()),
-    ).toEqual(['+10 more bookmarks', '+18 more notes'])
+    ).toEqual(['+7 more bookmarks', '+18 more notes'])
   })
 
   it('a group with few results leaves its rows to the others', async () => {
@@ -352,7 +353,7 @@ describe('palette: search', () => {
     const app = await boot({ notes, bookmarkTree: tree([{ url: 'https://b.test/', title: 'qz one' }]) })
 
     await search(app, 'qz')
-    expect(kinds()).toEqual(['bookmark', ...Array(11).fill('note'), 'more'])
+    expect(kinds()).toEqual(['bookmark', ...Array(14).fill('note'), 'more'])
   })
 
   it('+N more shows the whole group, until the query changes', async () => {
@@ -361,7 +362,7 @@ describe('palette: search', () => {
     const app = await boot({ notes, bookmarkTree: tree(marks20) })
     await search(app, 'qz')
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 13; i++) {
       key('ArrowDown', {}, input())
     }
 
@@ -370,11 +371,11 @@ describe('palette: search', () => {
     await app.flush()
 
     expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(20)
-    expect(selected()).toBe(10)
-    expect(titles()[10]).toBe('qz bookmark 10')
+    expect(selected()).toBe(13)
+    expect(titles()[13]).toBe('qz bookmark 13')
 
     await type(app, 'qz ')
-    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(10)
+    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(13)
   })
 
   it('> lists only commands, all of them', async () => {
@@ -689,5 +690,44 @@ describe('palette: note snippets', () => {
   it('the input asks for bookmarks, notes and commands', async () => {
     await boot()
     expect(input().placeholder).toBe('Search bookmarks, notes and commands')
+  })
+})
+
+describe('palette: rows follow the window height', () => {
+  const tall = { w: 1600, h: 1400 }
+  const sites20 = [...Array(20).keys()].map(site)
+  const notes20 = () => [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}`, editedAt: NOW - n * 1000 }))
+  const count = (kind) => kinds().filter((k) => k === kind).length
+
+  it('the empty input shows more on a taller window: 17 sites, 11 notes, 3 commands at 1400px', async () => {
+    const app = await boot({ notes: notes20(), topSites: sites20, viewport: tall })
+    await open(app)
+
+    expect([count('bookmark'), count('note'), count('command')]).toEqual([17, 11, 3])
+  })
+
+  it('notes take the rows Most visited does not fill', async () => {
+    const app = await boot({ notes: notes20(), topSites: sites20.slice(0, 5), viewport: tall })
+    await open(app)
+
+    expect([count('bookmark'), count('note'), count('command')]).toEqual([5, 20, 3])
+  })
+
+  it('a search shows the rows that fit: 29 at 1400px', async () => {
+    const marks20 = [...Array(20).keys()].map((n) => ({ url: `https://b${n}.test/`, title: `qz bookmark ${n}` }))
+    const app = await boot({ notes: notes20(), bookmarkTree: tree(marks20), viewport: tall })
+    await search(app, 'qz')
+
+    expect([count('bookmark'), count('note')]).toEqual([20, 9])
+  })
+
+  it('a short window keeps the old counts: 10 sites, 5 notes, 3 commands, 12 results', async () => {
+    const short = { w: 1600, h: 500 }
+    const app = await boot({ notes: notes20(), topSites: sites20, viewport: short })
+    await open(app)
+    expect([count('bookmark'), count('note'), count('command')]).toEqual([10, 5, 3])
+
+    await type(app, 'qz')
+    expect(count('note')).toBe(12)
   })
 })
