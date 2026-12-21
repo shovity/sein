@@ -176,9 +176,19 @@ export const createFakeChrome = ({
     },
 
     // The page's own tab, and its zoom factor (fixtures.zoom).
+    // update / create are recorded in `opened` ({ op, ...props }).
     tabs: {
+      opened: [],
       getCurrent: (cb) => answer(cb, { id: 7 }),
       getZoom: (tabId, cb) => answer(cb, fake.fixtures.zoom),
+      update(props, cb) {
+        fake.tabs.opened.push({ op: 'update', ...props })
+        return answer(cb, { id: 7, ...props })
+      },
+      create(props, cb) {
+        fake.tabs.opened.push({ op: 'create', ...props })
+        return answer(cb, { id: 8, ...props })
+      },
     },
 
     // Mutable so a test can change what topSites / getTree / getZoom return later.

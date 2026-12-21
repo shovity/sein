@@ -9,6 +9,7 @@ import bookmark from './bookmark'
 import './waver'
 import './setting'
 import './menu'
+import './palette'
 
 const viewport = () => ({
   w_w: document.documentElement.clientWidth,

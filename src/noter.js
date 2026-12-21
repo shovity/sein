@@ -386,6 +386,17 @@ noter.loadWorkspace = (workspace) => {
   return loading.get(workspace)
 }
 
+// Read every workspace the index lists, except the trash (the palette searches them all). Never rejects.
+noter.loadAll = async () => {
+  const workspaces = new Set([...noteIndex.entries()].map(([, entry]) => entry.w).filter((w) => w !== TRASH))
+
+  await Promise.all(
+    [...workspaces].map((workspace) =>
+      noter.loadWorkspace(workspace).catch((error) => logger.error(`Workspace ${workspace} could not be read`, error)),
+    ),
+  )
+}
+
 // Notes taken in the background that belong on the board: show them.
 const renderIfShown = (notes) => {
   if (notes.some((note) => note.workspace === currentWorkspace())) {
