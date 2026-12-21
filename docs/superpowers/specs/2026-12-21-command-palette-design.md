@@ -65,9 +65,10 @@ tối đa khoảng nửa màn hình, cuộn bên trong, dòng đang chọn luôn
 
 ### Trạng thái
 
-- **Ô trống**: nhóm “Most visited” (5 trang đầu của `chrome.topSites`) rồi nhóm “Recent notes” (5 note sửa nội dung
-  gần nhất theo `editedAt`, xem dưới; mọi workspace trừ thùng rác).
-- **Có chữ**: các nhóm Bookmark, Note, Lệnh như trên, nhóm nào trống thì ẩn.
+- **Ô trống** (số lượng do người dùng chọn): nhóm “Most visited” (10 trang đầu của `chrome.topSites`), nhóm “Recent
+  notes” (5 note sửa nội dung gần nhất theo `editedAt`, xem dưới; mọi workspace trừ thùng rác), rồi nhóm “Commands” (3
+  lệnh đầu của danh sách lệnh: New note, Sort notes, Settings). Danh sách cuộn bên trong như mọi lúc.
+- **Có chữ**: các nhóm Bookmark, Note, Lệnh như trên, nhóm nào trống thì ẩn. Số dòng chia động (xem “Giới hạn kết quả”).
 - **Bắt đầu bằng `>`**: chỉ hiện lệnh, khớp với phần sau `>`; `>` trống thì hiện mọi lệnh.
 - **Không có kết quả**: một dòng “No results”.
 
@@ -103,7 +104,19 @@ tối đa khoảng nửa màn hình, cuộn bên trong, dòng đang chọn luôn
 - Chuẩn hoá: `normalize('NFD')`, bỏ dấu kết hợp, `đ`→`d`, chữ thường.
 - Điểm: khớp liền một chuỗi con thắng khớp rời; khớp ở đầu từ, ở đầu tiêu đề được cộng điểm; khớp tiêu đề thắng khớp
   URL hay thân note. Không khớp thì loại.
-- Mỗi nhóm hiện tối đa 10 bookmark, 5 note, 3 lệnh (người dùng chọn; ở chế độ `>` thì hiện mọi lệnh khớp), xếp theo điểm rồi theo `editedAt` (note).
+- Trong một nhóm: xếp theo điểm, bằng điểm thì note theo `editedAt` mới trước.
+
+### Giới hạn kết quả (khi có chữ; người dùng chọn hướng B)
+
+- Tổng khoảng 12 dòng kết quả. Mọi kết quả khớp (bookmark, note, lệnh) xếp chung theo điểm; lấy 12 kết quả tốt nhất, rồi
+  hiện theo nhóm của chúng (thứ tự nhóm vẫn Bookmark, Note, Lệnh).
+- Mỗi nhóm có kết quả được giữ ít nhất 2 dòng (hoặc hết số nó có, nếu ít hơn), lấy bớt từ phần của nhóm đông nhất, để
+  không loại nào bị lấn mất.
+- Nhóm còn kết quả bị ẩn có dòng cuối `+N more` (ví dụ `+7 more notes`). Chọn nó (Enter, click) thì nhóm đó hiện hết
+  kết quả của nó; dòng chọn chuyển sang kết quả đầu tiên vừa hiện thêm. Gõ tiếp thì về lại cách chia mặc định.
+- Gõ càng dài thì kết quả càng ít: danh sách tự co lại.
+- Chế độ `>`: hiện mọi lệnh khớp, không giới hạn.
+- Con số 12 và mức tối thiểu 2 là để người làm chỉnh khi thấy trên màn hình thật.
 
 ### Mốc sửa nội dung (`editedAt`)
 
@@ -135,7 +148,7 @@ dùng nó thì sau một lần Sort, “Recent notes” chỉ là các note củ
 - Chữ trên giao diện bằng tiếng Anh (“No results”, “Recent notes”, “New note”) để khớp với phần còn lại của app; mockup
   dùng tiếng Việt chỉ để minh hoạ.
 - Lệnh cũng hiện trong tìm kiếm thường (nhóm cuối), không chỉ khi gõ `>`.
-- Thứ tự nhóm ở ô trống (Most visited trước), Ctrl+P lần nữa để đóng.
+- Thứ tự nhóm ở ô trống (Most visited trước) và 3 lệnh hiện ở ô trống, Ctrl+P lần nữa để đóng.
 - Lệnh “Trash” vẫn có (chuyển sang xem thùng rác), dù note trong thùng rác không được tìm.
 - Nhãn workspace đánh số từ 0 như chip của menu chuột phải: `WS 1` là workspace 1.
 - Note ở workspace từ `number_of_workspace` trở lên (sau khi giảm số workspace) vẫn được tìm thấy, với nhãn số của nó.
