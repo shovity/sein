@@ -1923,39 +1923,38 @@ const bootDrag = () => {
   })
 }
 
-// Click the sort button to pack into the screen, or hold and drag it to pack into the area up to the mouse.
-const bootSortButton = () => {
-  const caller = util.throttle(100)
-  let dragging = false
-  let x = 0
-  let y = 0
+// Show `workspace` in this tab, and make it the one new tabs open on.
+noter.switchWorkspace = async (workspace) => {
+  noter.workspace = workspace
+  storage.workspace = workspace
 
-  window.btn_sort_note.addEventListener('mousedown', (event) => {
-    dragging = true
-    x = event.clientX
-    y = event.clientY
+  noter.save()
 
-    caller.execute(() => noter.sort())
-  })
+  // A workspace not loaded yet (the trash, or one the background load has not reached) is read first.
+  try {
+    await noter.loadWorkspace(workspace)
+  } catch (error) {
+    logger.error(`Workspace ${workspace} could not be read`, error)
+  }
 
-  window.addEventListener('mousemove', (event) => {
-    if (!event.buttons || !dragging) {
-      return
-    }
+  await ensureImagesSoon(inWorkspace(workspace))
 
-    if (Math.abs(event.clientX - x) < 5 && Math.abs(event.clientY - y) < 5) {
-      return
-    }
+  // Unless switched again meanwhile.
+  if (currentWorkspace() === workspace) {
+    noter.render()
+  }
+}
 
-    x = event.clientX
-    y = event.clientY
+// How many notes are in the trash: memory for the notes it holds, the index for the others.
+noter.trashCount = () => {
+  const ids = new Set(noteIndex.ids((entry) => entry.w === TRASH))
 
-    caller.execute(() => noter.sort(x, y + 100))
-  })
+  for (const note of noter.notes) {
+    const id = String(note.id)
+    note.workspace === TRASH ? ids.add(id) : ids.delete(id)
+  }
 
-  window.addEventListener('mouseup', () => {
-    dragging = false
-  })
+  return ids.size
 }
 
 noter.boot = () => {
@@ -1966,39 +1965,7 @@ noter.boot = () => {
     noter.mark(id, status)
   })
 
-  event.on('noter_add', () => {
-    noter.add(noter.createObject())
-    noter.save()
-  })
-
-  // 0 -> 1 -> ... -> number_of_workspace - 1 -> trash -> 0
-  event.on('noter_switch_workspace', async () => {
-    const current = currentWorkspace()
-    const workspace = current > storage.config.number_of_workspace - 2 ? TRASH : current + 1
-
-    window.btn_switch_workspace.innerHTML = workspace === TRASH ? '🗑️' : workspace
-    noter.workspace = workspace
-    storage.workspace = workspace
-
-    noter.save()
-
-    // A workspace not loaded yet (the trash, or one the background load has not reached) is read first.
-    try {
-      await noter.loadWorkspace(workspace)
-    } catch (error) {
-      logger.error(`Workspace ${workspace} could not be read`, error)
-    }
-
-    await ensureImagesSoon(inWorkspace(workspace))
-
-    // Unless switched again meanwhile.
-    if (currentWorkspace() === workspace) {
-      noter.render()
-    }
-  })
-
   bootDrag()
-  bootSortButton()
 
   window.note_box.addEventListener('keyup', noter.handleOnChange)
   window.note_box.addEventListener('paste', noter.handlePaste)

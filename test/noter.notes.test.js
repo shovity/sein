@@ -133,13 +133,13 @@ describe('note lifecycle', () => {
     expect(editorOf(app, note.id).innerHTML).toBe('#mono code')
   })
 
-  it('add note button creates a default note', async () => {
+  it('New note in the click menu creates a default note at the click point', async () => {
     const app = await boot([])
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
     await app.advance(1000)
     const clickedAt = Date.now()
 
-    await app.click('#btn_add_note')
+    await app.menu('#menu_note_add', 400, 250)
 
     const notes = app.storedNotes()
     expect(notes).toHaveLength(1)
@@ -150,8 +150,8 @@ describe('note lifecycle', () => {
       h: 100,
       workspace: 0,
       status: 'default',
-      x: Math.floor(0.5 * (1600 - 500)),
-      y: Math.floor(0.5 * (900 - 250)),
+      x: 400,
+      y: 250,
     })
     expect(typeof notes[0].updatedAt).toBe('number')
     expect(app.chrome.storage.local.writes.at(-1)).toEqual({ op: 'set', keys: [`note_${clickedAt}`] })

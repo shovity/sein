@@ -86,11 +86,6 @@ body {
   z-index: 11;
 }
 
-#r_snack:hover + #menu_float {
-  opacity: 0;
-  pointer-events: none;
-}
-
 #bookmark_bar {
   user-select: none;
   background: rgba(0, 0, 0, 0.6);
@@ -161,109 +156,6 @@ body {
   width: 3px;
   height: 12px;
   background: rgba(233, 30, 99, 0.5);
-}
-
-/*Menu float*/
-
-#menu_float {
-  position: fixed;
-  height: 50px;
-  width: 50px;
-  right: 100px;
-  bottom: 50px;
-  border-radius: 30px;
-  transition: opacity 0.3s ease-in-out;
-  z-index: 12;
-  user-select: none;
-  display: flex;
-  align-items: center;
-  color: #fff;
-}
-
-#menu_float:hover {
-  width: 250px;
-  height: 100px;
-  bottom: 25px;
-}
-
-#menu_float div {
-  position: fixed;
-  right: 100px;
-  bottom: 50px;
-  border-radius: 50%;
-  width: 50px;
-  height: 50px;
-  line-height: 52px;
-  font-size: 24px;
-  text-align: center;
-  cursor: pointer;
-  box-shadow: 0 5px 10px 0 rgba(0, 0, 0, 0.36), 0 5px 20px 0 rgba(0, 0, 0, 0.28);
-  opacity: 0;
-  transition: transform 0.3s ease-in-out, opacity 0.3s ease-in-out;
-}
-
-#menu_float .main {
-  background: #e91e63;
-  opacity: 1;
-}
-
-#btn_add_note:hover {
-  background: #b70642;
-}
-
-#btn_add_note:active {
-  background: #e91e63;
-}
-
-#btn_sort_note {
-  background: #ff9800;
-}
-
-#btn_sort_note:hover {
-  background: #ce8212;
-}
-
-#btn_sort_note:active {
-  background: #ff9800;
-}
-
-#menu_float:hover #btn_sort_note {
-  opacity: 1;
-  transform: translateX(-70px);
-}
-
-#btn_switch_workspace {
-  background: #2196f3;
-}
-
-#btn_switch_workspace:hover {
-  background: #0b6cb9;
-}
-
-#btn_switch_workspace:active {
-  background: #2196f3;
-}
-
-#menu_float:hover #btn_switch_workspace {
-  opacity: 1;
-  transform: translateX(-140px);
-}
-
-#btn_settings {
-  background: #009688;
-}
-
-#btn_settings:hover {
-  background: #02695f;
-}
-
-#btn_settings:active {
-  background: #009688;
-}
-
-#menu_float:hover #btn_settings {
-  opacity: 1;
-  transform: translateX(-210px);
 }
 
 /* Noter */
@@ -680,4 +572,205 @@ body {
 #modal.modal-show {
   z-index: 50;
   opacity: 1;
+}
+
+/* Click menu: opened by a left click on the empty background (src/menu.js) */
+#menu_click {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 15;
+  width: 360px;
+  box-sizing: border-box;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: 16px;
+  background: #242b34;
+  border: 1px solid #333c47;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+  color: #e8eaed;
+  font-size: 13px;
+  user-select: none;
+}
+
+#menu_click button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  cursor: pointer;
+}
+
+#menu_click button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#menu_wall_preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #3d5a78 center / cover no-repeat;
+}
+
+.menu-wall-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  background: rgba(10, 14, 18, 0.55);
+}
+
+.menu-wall-title {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#menu_wall_label {
+  color: #b6bec7;
+}
+
+#menu_wall_prev,
+#menu_wall_next {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 16px;
+  line-height: 1;
+}
+
+#menu_wall_prev:hover:enabled,
+#menu_wall_next:hover:enabled {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.menu-heading {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #8e98a3;
+}
+
+#menu_workspaces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.menu-chip {
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: #313945;
+  font-size: 12px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.menu-chip:hover {
+  background: #3c4552;
+}
+
+#menu_click .menu-chip.active,
+#menu_click .menu-primary {
+  background: #7aa7ff;
+  color: #0d1a33;
+  font-weight: 600;
+}
+
+.menu-trash {
+  margin-left: auto;
+}
+
+.menu-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.menu-primary {
+  flex: 1;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+#menu_click .menu-primary:hover {
+  background: #96b9ff;
+}
+
+.menu-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #313945;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.menu-icon:hover {
+  background: #3c4552;
+}
+
+#menu_wall_active {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.6);
+  color: transparent;
+}
+
+#menu_wall_active:hover:enabled {
+  box-shadow: inset 0 0 0 2px #fff;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+#menu_click #menu_wall_active[aria-pressed='true'] {
+  background: #7aa7ff;
+  box-shadow: none;
+  color: #0d1a33;
+}
+
+/* Closed, it keeps its layout (so it can be measured before it is placed) but is invisible and takes no clicks. */
+#menu_click {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s ease-out, visibility 0s linear 0.12s;
+}
+
+#menu_click.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.12s ease-out, visibility 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #menu_click,
+  #menu_click.open {
+    transition: none;
+  }
 }

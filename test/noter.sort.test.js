@@ -45,7 +45,7 @@ describe('sort', () => {
     const app = await boot([...notes, other])
     await app.advance(1000)
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     const sorted = app.storedNotes().filter((n) => n.workspace === 0)
@@ -62,7 +62,7 @@ describe('sort', () => {
     const { notes, other } = makeLayout()
     const app = await boot([...notes, other])
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     expect(app.storedNotes().find((n) => n.id === other.id)).toEqual(other)
@@ -72,7 +72,7 @@ describe('sort', () => {
     const { notes } = makeLayout()
     const app = await boot(notes)
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mousemove', null, { clientX: 900, clientY: 500, buttons: 1 })
     await app.advance(200)
     await app.mouse('mouseup', null)
@@ -88,7 +88,7 @@ describe('sort', () => {
     const app = await boot(crowded)
     await app.advance(1000)
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     const sorted = app.storedNotes()
@@ -108,7 +108,7 @@ describe('sort', () => {
     const { notes } = makeLayout()
     const app = await boot(notes)
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.advance(200)
     const afterClick = app.storedNotes()
 
@@ -123,7 +123,7 @@ describe('sort', () => {
     const app = await boot([])
     const writesBefore = app.chrome.storage.local.writes.length
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     expect(app.chrome.storage.local.writes).toHaveLength(writesBefore)
@@ -135,7 +135,7 @@ describe('sort', () => {
     const app = await boot(notes, { workspace: 1 })
     const writesBefore = app.chrome.storage.local.writes.length
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     expect(app.chrome.storage.local.writes).toHaveLength(writesBefore)
@@ -298,7 +298,7 @@ const puzzleWorkspace = (seed) => {
 const sortSizes = async (sizes, { area } = {}) => {
   const notes = sizes.map(([w, h], i) => makeNote({ w, h, x: (97 * i) % 1200, y: (61 * i) % 500 }))
   const app = await boot(notes)
-  await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+  await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
   if (area) {
     await app.mouse('mousemove', null, { clientX: area[0], clientY: area[1] - 100, buttons: 1 })
     await app.advance(200)
@@ -529,7 +529,7 @@ describe('sort layout', () => {
 
     const moved = sizes.map(([w, h], i) => makeNote({ w, h, x: 1000 - 50 * i, y: 20 * i }))
     const app = await boot(moved)
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     expect(app.storedNotes().map(({ x, y }) => ({ x, y }))).toEqual(first.map(({ x, y }) => ({ x, y })))
@@ -539,7 +539,7 @@ describe('sort layout', () => {
     const { app, sorted } = await sortSizes(randomSizes(3, 10))
 
     await app.advance(200)
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     const layout = (notes) => notes.map(({ x, y, w, h, baseW, baseH }) => ({ x, y, w, h, baseW, baseH }))
@@ -578,7 +578,7 @@ describe('sort resizing', () => {
     const note = makeNote({ w: 340, h: 120, baseW: 300, baseH: 100 })
     const app = await boot([note])
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     // Alone, it has no hole to fill: it gets back its own size.
@@ -611,7 +611,7 @@ describe('sort resizing', () => {
         return makeNote({ w, h, msg, x: (97 * i) % 1200, y: (61 * i) % 500 })
       })
       const app = await boot(notes)
-      await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+      await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
       await app.mouse('mouseup', null)
 
       const sorted = app.storedNotes()
@@ -638,7 +638,7 @@ describe('sort resizing', () => {
     ]
     const app = await boot(notes)
 
-    await app.mouse('mousedown', '#btn_sort_note', { clientX: 0, clientY: 0 })
+    await app.mouse('mousedown', '#menu_sort', { clientX: 0, clientY: 0 })
     await app.mouse('mouseup', null)
 
     expect(app.storedNotes().map((n) => n.msg)).toEqual([

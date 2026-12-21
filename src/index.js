@@ -8,6 +8,7 @@ import noter from './noter'
 import bookmark from './bookmark'
 import './waver'
 import './setting'
+import './menu'
 
 const viewport = () => ({
   w_w: document.documentElement.clientWidth,
@@ -44,7 +45,5 @@ storage.config = { log_level: 'error', number_of_workspace: 2, ...storage.config
 if (storage.workspace === -1) {
   storage.workspace = 0
 }
-
-window.btn_switch_workspace.innerHTML = storage.workspace || 0
 
 logger.log_level = storage.config.log_level

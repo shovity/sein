@@ -177,7 +177,7 @@ describe('images in notes', () => {
     const there = makeNote({ msg: '<img data-img="h2">', workspace: 1 })
     const app = await boot([here, there], { images: { h2: { blob, at: 1 } } })
 
-    await app.click('#btn_switch_workspace')
+    await app.switchWorkspace(1)
 
     expect(app.renderedNoteIds()).toEqual([there.id])
     const img = editorOf(app, there.id).querySelector('img')

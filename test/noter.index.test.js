@@ -78,7 +78,7 @@ describe('notes index', () => {
     const app = await boot({ notes: [a, other], beforeImport: holdIdle })
     expect(readKeys(app)).not.toContain(`note_${other.id}`)
 
-    await app.click('#btn_switch_workspace')
+    await app.switchWorkspace(1)
 
     expect(readKeys(app)).toContain(`note_${other.id}`)
     expect(app.renderedNoteIds()).toEqual([other.id])
@@ -89,9 +89,11 @@ describe('notes index', () => {
     const other = makeNote({ workspace: 1 })
     const app = await boot({ notes: [a, other] })
     await app.advance(100)
+    // Opening the menu reads the wallpaper list, not notes.
+    await app.openMenu()
     const reads = app.chrome.storage.local.reads.length
 
-    await app.click('#btn_switch_workspace')
+    await app.click('[click-emit="menu_workspace:1"]')
 
     expect(app.chrome.storage.local.reads).toHaveLength(reads)
     expect(app.renderedNoteIds()).toEqual([other.id])
@@ -105,8 +107,7 @@ describe('notes index', () => {
     await app.advance(100)
     expect(readKeys(app)).not.toContain(`note_${trashed.id}`)
 
-    await app.click('#btn_switch_workspace') // 1
-    await app.click('#btn_switch_workspace') // trash
+    await app.switchWorkspace(TRASH)
 
     expect(app.renderedNoteIds()).toEqual([trashed.id])
     const src = app.noteEl(trashed.id).querySelector('img').getAttribute('src')
@@ -277,7 +278,7 @@ describe('notes index', () => {
     app.chrome.simulateExternalChange({ [`note_${moving.id}`]: { oldValue: moving, newValue: moved } })
     await app.advance(500)
 
-    await app.click('#btn_switch_workspace')
+    await app.switchWorkspace(1)
     expect(app.renderedNoteIds()).toEqual([])
 
     await app.advance(5000)
@@ -317,7 +318,7 @@ describe('notes index', () => {
 
     window.localStorage.workspace = '1'
     await app.typeInNote(a.id, 'typed')
-    await app.click('#btn_add_note')
+    await app.menu('#menu_note_add')
     // Something that renders the board again.
     app.chrome.simulateExternalChange({ note_9000: { newValue: makeNote({ id: '9000', workspace: 0 }) } })
     await app.advance(500)
@@ -325,13 +326,14 @@ describe('notes index', () => {
     const added = app.storedNotes().find((note) => ![a.id, other.id, '9000'].includes(note.id))
     expect(added.workspace).toBe(0)
     expect(app.renderedNoteIds().sort()).toEqual([a.id, added.id, '9000'].sort())
-    expect(document.querySelector('#btn_switch_workspace').innerHTML).toBe('0')
+    await app.openMenu()
+    expect(document.querySelector('#menu_workspaces .active').textContent).toBe('0')
   })
 
   it('switching writes the workspace for the next tab', async () => {
     const app = await boot({ notes: [makeNote()] })
 
-    await app.click('#btn_switch_workspace')
+    await app.switchWorkspace(1)
 
     expect(app.ls('workspace')).toBe(1)
   })
@@ -376,7 +378,7 @@ describe('notes index', () => {
     expect(readKeys(app)).not.toContain(`note_${bystander.id}`)
 
     await runIdle(app)
-    await app.click('#btn_switch_workspace')
+    await app.switchWorkspace(1)
     expect(app.noteEl(other.id).querySelector('.note-editor').innerHTML).toBe('server')
   })
 

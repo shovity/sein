@@ -398,7 +398,7 @@ describe('setting', () => {
   it('opens with the current config and closes', async () => {
     const app = await bootApp()
 
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     expect(settingBox().classList.contains('hidden')).toBe(false)
     expect(configInput().value).toBe(JSON.stringify(app.ls('config'), null, 2))
 
@@ -408,7 +408,7 @@ describe('setting', () => {
 
   it('saves a valid config', async () => {
     const app = await bootApp()
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
 
     configInput().value = '{"log_level":"debug","number_of_workspace":4}'
     await app.click('[click-emit="setting_config_save"]')
@@ -420,7 +420,7 @@ describe('setting', () => {
   it('rejects an invalid config', async () => {
     const app = await bootApp()
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     const before = app.ls('config')
 
     configInput().value = '{bad'
@@ -432,7 +432,7 @@ describe('setting', () => {
 
   it('toggles a wallpaper on', async () => {
     const app = await bootApp()
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
 
     const tile = '[click-emit="setting_wallpaper_toggle:1"]'
     await app.click(tile)
@@ -444,7 +444,7 @@ describe('setting', () => {
 
   it('toggles an active wallpaper off', async () => {
     const app = await bootApp()
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
 
     const tile = '[click-emit="setting_wallpaper_toggle:0"]'
     await app.click(tile)
@@ -456,7 +456,7 @@ describe('setting', () => {
 
   it('uploads an image into an editable wallpaper slot', async () => {
     const app = await bootApp()
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     const file = new window.File(['png-bytes'], 'w.png', { type: 'image/png' })
     stubFilePicker(file)
     const edit = '[click-emit="setting_wallpaper_edit:3"]'
@@ -483,7 +483,7 @@ describe('setting', () => {
     })
     const tile = '[click-emit="setting_wallpaper_toggle:3"]'
 
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     await app.waitFor(() => document.querySelector(tile)?.style.backgroundImage.includes('blob:'))
 
     expect(document.querySelector(tile).style.backgroundImage).toContain(objectUrlOf(app, image))
@@ -491,7 +491,7 @@ describe('setting', () => {
 
   it('rejects a file that is neither image nor video', async () => {
     const app = await bootApp()
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     stubFilePicker(new window.File(['text'], 'notes.txt', { type: 'text/plain' }))
 
     await app.click('[click-emit="setting_wallpaper_edit:3"]')
@@ -907,7 +907,7 @@ describe('setting', () => {
     expect(app.indexedDB.connections).toHaveLength(1)
 
     app.indexedDB.closeAbnormally(app.indexedDB.connections[0], fire)
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
 
     const preview = document.querySelectorAll('.settings-wall-pre')[3]
     const url = preview.style.backgroundImage.match(/url\("?([^")]+)"?\)/)[1]
@@ -918,7 +918,7 @@ describe('setting', () => {
 
 describe('click emitter', () => {
   const nest = (depth) => {
-    let el = document.querySelector('#btn_add_note')
+    let el = document.querySelector('#menu_note_add')
     for (let i = 0; i < depth; i++) {
       const span = document.createElement('span')
       el.appendChild(span)
@@ -983,7 +983,7 @@ describe('config and logging', () => {
     const app = await bootApp({ localStorage: { config: { log_level: 'debug', number_of_workspace: 2 } } })
     debug.mockClear()
 
-    await app.click('#btn_add_note')
+    await app.menu('#menu_note_add')
 
     expect(debug).toHaveBeenCalledWith(
       expect.stringContaining('DEBUG'),
@@ -1000,8 +1000,8 @@ describe('config and logging', () => {
     debug.mockClear()
     info.mockClear()
 
-    await app.click('#btn_add_note')
-    await app.click('#btn_switch_workspace')
+    await app.menu('#menu_note_add')
+    await app.switchWorkspace(1)
 
     expect(debug).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
@@ -1057,7 +1057,7 @@ describe('wallpaper images are fitted to the maximized window', () => {
   })
 
   const upload = async (app, file) => {
-    await app.click('#btn_settings')
+    await app.menu('#menu_settings')
     stubFilePicker(file)
     await app.click('[click-emit="setting_wallpaper_edit:3"]')
     await app.waitFor(() => app.chrome.storage.local.data.wallpapers[3].media === true)

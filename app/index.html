@@ -31,17 +31,36 @@
         <div id="bookmark_bar"></div>
     </div>
 
-    <!-- Menu_float -->
-    <div id="menu_float">
-        <div></div>
-        <div id="btn_settings" click-emit="setting_open">⚙️</div>
-        <div id="btn_switch_workspace" click-emit="noter_switch_workspace"></div>
-        <div id="btn_sort_note">🎲</div>
-        <div id="btn_add_note" click-emit="noter_add" class="main">+</div>
-    </div>
-
     <!-- Note_box -->
     <div id="note_box"></div>
+
+    <!-- Click menu (the context menu of the empty background) -->
+    <div id="menu_click" role="menu" aria-label="Menu">
+        <div id="menu_wall_preview">
+            <div class="menu-wall-bar">
+                <span class="menu-wall-title">Wallpaper <span id="menu_wall_label"></span></span>
+                <button id="menu_wall_active" click-emit="menu_wallpaper_active" aria-pressed="false" aria-label="Show in new tabs" title="Show in new tabs">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                </button>
+                <button id="menu_wall_prev" click-emit="menu_wallpaper:-1" aria-label="Previous wallpaper">&lsaquo;</button>
+                <button id="menu_wall_next" click-emit="menu_wallpaper:1" aria-label="Next wallpaper">&rsaquo;</button>
+            </div>
+        </div>
+        <div class="menu-heading">Workspace</div>
+        <div id="menu_workspaces"></div>
+        <div class="menu-actions">
+            <button id="menu_note_add" class="menu-primary" click-emit="menu_note_add">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                New note
+            </button>
+            <button id="menu_sort" class="menu-icon" aria-label="Sort notes" title="Sort notes (hold and drag to set the area)">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            </button>
+            <button id="menu_settings" class="menu-icon" click-emit="menu_settings" aria-label="Settings" title="Settings">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>
+            </button>
+        </div>
+    </div>
 
     <!-- Setting -->
     <div id="setting_box" class="hidden">

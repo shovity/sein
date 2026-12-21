@@ -25,7 +25,8 @@ const PLACEHOLDER = { url: 'img/placeholder.png', editbale: true }
 const SLOTS = 12
 const VIDEO_KEY = /^wallpaper_videos_/
 
-const wallpaper = {}
+// `current`: the wallpaper on screen, its slot and URLs (a user slot's object URLs are revoked when it is replaced).
+const wallpaper = { current: null }
 
 wallpaper.init = () => {
   const wallpapers = [...DEFAULT_WALLPAPERS, ...Array(SLOTS - DEFAULT_WALLPAPERS.length).fill(PLACEHOLDER)]
@@ -139,7 +140,17 @@ wallpaper.show = async (pick, mediaPromise) => {
     type = value.video?.type || type
   }
 
+  const previous = wallpaper.current
   window.wall.style.backgroundImage = `url(${image})`
+
+  // A switch (see step): the old video stops with its element, and a fresh one (same attributes) plays the new one.
+  if (previous) {
+    window.wall_video.replaceWith(window.wall_video.cloneNode(false))
+
+    for (const url of previous.objectUrls) {
+      URL.revokeObjectURL(url)
+    }
+  }
 
   // A legacy (not yet migrated) pick still has a video index: nothing to play then.
   if (typeof video === 'string' && video) {
@@ -149,7 +160,73 @@ wallpaper.show = async (pick, mediaPromise) => {
     window.wall_video.appendChild(source)
   }
 
+  wallpaper.current = { slot: pick.slot, image, objectUrls: pick.media ? [image, video].filter(Boolean) : [] }
+
   return true
+}
+
+// The slots that hold a wallpaper (a file of the extension, or user media), active or not, with their slot number.
+wallpaper.slots = async () => {
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+
+  return Array.isArray(wallpapers)
+    ? wallpapers.map((w, slot) => ({ slot, ...w })).filter((w) => w.media || (w.url && w.url !== PLACEHOLDER.url))
+    : []
+}
+
+// Show one slot; a user slot's media is read only now. False when it has none (an active one then stops being offered).
+const showSlot = async (pick) => {
+  try {
+    if (await wallpaper.show(pick, pick.media ? media.get(pick.slot) : undefined)) {
+      return true
+    }
+
+    logger.error(`Wallpaper slot ${pick.slot} has no media`)
+
+    if (pick.active) {
+      await deactivate(pick.slot)
+    }
+  } catch (error) {
+    logger.error(`Wallpaper slot ${pick.slot} failed`, error)
+  }
+
+  return false
+}
+
+let stepping = Promise.resolve()
+
+// Show the wallpaper `delta` slots after (or before) the one on screen, among all the slots that hold one. A slot that
+// cannot be shown is skipped. Steps run one after the other.
+wallpaper.step = (delta) => {
+  stepping = stepping.then(async () => {
+    const slots = await wallpaper.slots()
+    const count = slots.length
+    const index = slots.findIndex((w) => w.slot === wallpaper.current?.slot)
+    const from = index >= 0 ? index : delta > 0 ? -1 : count
+
+    for (let k = 1; k <= count; k++) {
+      const pick = slots[(((from + delta * k) % count) + count) % count]
+
+      if (pick.slot === wallpaper.current?.slot || (await showSlot(pick))) {
+        return
+      }
+    }
+  })
+
+  return stepping
+}
+
+// Offer the wallpaper of `slot` to new tabs, or stop offering it.
+wallpaper.setActive = async (slot, active) => {
+  const { wallpapers } = await chrome.storage.local.get('wallpapers')
+
+  if (!wallpapers?.[slot]) {
+    return
+  }
+
+  wallpapers[slot] = { ...wallpapers[slot], active }
+  await chrome.storage.local.set({ wallpapers })
+  wallpaper.cache(wallpapers)
 }
 
 // A user slot whose media is gone: stop offering it.

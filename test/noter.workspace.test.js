@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest'
 import { bootApp } from './helpers/bootApp'
 import { makeNote, NOW, DAY } from './helpers/fixtures'
 
-const buttonText = () => document.querySelector('#btn_switch_workspace').innerHTML
+// The workspace the click menu marks as the one shown.
+const activeChip = () => document.querySelector('#menu_workspaces .active').textContent.trim()
 
 describe('workspaces', () => {
-  it('switch cycles 0 -> 1 -> trash -> 0 with 2 workspaces', async () => {
+  it('switches to 1, the trash and back to 0 with 2 workspaces', async () => {
     const n0 = makeNote({ workspace: 0 })
     const n1 = makeNote({ workspace: 1 })
     const trashed = makeNote({ workspace: -1, removeAt: NOW - DAY })
@@ -17,19 +18,19 @@ describe('workspaces', () => {
 
     const steps = [
       [1, '1', [n1.id]],
-      [-1, '🗑️', [trashed.id]],
+      [-1, 'Trash 1', [trashed.id]],
       [0, '0', [n0.id]],
     ]
 
     for (const [workspace, label, ids] of steps) {
-      await app.click('#btn_switch_workspace')
+      await app.switchWorkspace(workspace)
       expect(app.ls('workspace')).toBe(workspace)
-      expect(buttonText()).toBe(label)
+      expect(activeChip()).toBe(label)
       expect(app.renderedNoteIds()).toEqual(ids)
     }
   })
 
-  it('real-shaped data with 3 workspaces cycles through workspace 2', async () => {
+  it('real-shaped data with 3 workspaces switches through workspace 2', async () => {
     const n0 = makeNote({ id: '1712345678901', workspace: 0 })
     const n2 = makeNote({ id: '1712345678902', workspace: 2 })
     const trashed = makeNote({ id: '1712345678903', workspace: -1, removeAt: NOW - DAY })
@@ -39,8 +40,8 @@ describe('workspaces', () => {
     })
 
     const seen = []
-    for (let i = 0; i < 4; i++) {
-      await app.click('#btn_switch_workspace')
+    for (const workspace of [1, 2, -1, 0]) {
+      await app.switchWorkspace(workspace)
       seen.push([app.ls('workspace'), app.renderedNoteIds()])
     }
 
@@ -61,7 +62,8 @@ describe('workspaces', () => {
     })
 
     expect(app.ls('workspace')).toBe(0)
-    expect(buttonText()).toBe('0')
+    await app.openMenu()
+    expect(activeChip()).toBe('0')
     expect(app.renderedNoteIds()).toEqual([n0.id])
   })
 
@@ -72,8 +74,7 @@ describe('workspaces', () => {
       localStorage: { last_clear_trash: NOW },
     })
 
-    await app.click('#btn_switch_workspace') // 1
-    await app.click('#btn_switch_workspace') // trash
+    await app.switchWorkspace(-1)
     expect(app.renderedNoteIds()).toEqual([trashed.id])
 
     await app.click(`[click-emit="note_remove:${trashed.id}"]`)

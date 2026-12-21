@@ -321,6 +321,30 @@ export const bootApp = async ({
       await flush()
     },
 
+    // Open the click menu (the context menu of the empty background) at the mouse position (x, y).
+    async openMenu(clientX = 100, clientY = 100) {
+      const domEvent = new window.MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX,
+        clientY,
+        button: 2,
+      })
+      resolveTarget('#wall_video').dispatchEvent(domEvent)
+      await flush()
+    },
+
+    // Open the click menu and click one of its items (a selector).
+    async menu(item, clientX, clientY) {
+      await app.openMenu(clientX, clientY)
+      await app.click(item)
+    },
+
+    // Switch this tab to `workspace` (-1 for the trash) through the click menu.
+    async switchWorkspace(workspace) {
+      await app.menu(`[click-emit="menu_workspace:${workspace}"]`)
+    },
+
     async typeInNote(id, html, key = 'a') {
       const editor = resolveTarget(`[note-editor-id="${id}"]`)
       editor.innerHTML = html

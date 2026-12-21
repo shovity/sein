@@ -7,7 +7,6 @@ describe('app boot', () => {
     const app = await bootApp()
 
     expect(app.ls('config')).toEqual({ log_level: 'error', number_of_workspace: 2 })
-    expect(document.querySelector('#btn_switch_workspace').innerHTML).toBe('0')
     expect(app.renderedNoteIds()).toEqual([])
   })
 
