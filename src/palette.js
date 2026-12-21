@@ -1,5 +1,6 @@
 // The command palette (Ctrl/Cmd+P): one search over the bookmarks (the tree and Most visited), the notes of every
 // workspace but the trash (in memory, see noter.loadAll), and the click menu's commands.
+import event from './core/event'
 import logger from './core/logger'
 import storage from './core/storage'
 import { match, normalize, highlight } from './core/match'
@@ -327,13 +328,58 @@ const select = (index) => {
   items[selected]?.scrollIntoView?.({ block: 'nearest' })
 }
 
-// Run a row: `+N more` opens its group in full, on its first row not shown before.
-const activate = (row) => {
-  if (row?.kind === 'more') {
+// The commands, by id (see commands()).
+const runCommand = async (id) => {
+  const [name, arg] = id.split(':')
+
+  if (name === 'note_add') {
+    // In the middle of the screen, ready to type.
+    const note = noter.createObject()
+    note.x = Math.max(0, Math.floor((holder.w_w - note.w) / 2))
+    note.y = Math.max(0, Math.floor((holder.w_h - note.h) / 2))
+    noter.add(note)
+    noter.save()
+    document.querySelector(`[note-editor-id="${note.id}"]`)?.focus()
+  } else if (name === 'sort') {
+    noter.sort()
+  } else if (name === 'settings') {
+    event.emit('setting_open')
+  } else if (name === 'workspace') {
+    await noter.switchWorkspace(Number(arg))
+  } else if (name === 'wallpaper') {
+    event.emit('menu_wallpaper', arg)
+  } else if (name === 'backup') {
+    event.emit('setting_backup')
+  }
+}
+
+// Run a row. `+N more` opens its group in full, on its first row not shown before; anything else closes the palette
+// first. A bookmark opens here, or with `newTab` in a background tab.
+const activate = async (row, { newTab = false } = {}) => {
+  if (!row) {
+    return
+  }
+
+  if (row.kind === 'more') {
     const index = rows.indexOf(row)
     expanded.add(row.id)
     palette.render()
     select(index)
+    return
+  }
+
+  palette.close({ restoreFocus: row.kind === 'bookmark' })
+
+  try {
+    if (row.kind === 'bookmark') {
+      await (newTab ? chrome.tabs.create({ url: row.id, active: false }) : chrome.tabs.update({ url: row.id }))
+    } else if (row.kind === 'note') {
+      await noter.reveal(row.id)
+    } else if (row.kind === 'command') {
+      await runCommand(row.id)
+    }
+  } catch (error) {
+    logger.error(`palette: ${row.kind} ${row.id} failed`, error)
   }
 }
 
@@ -420,7 +466,7 @@ window.addEventListener(
       select(selected + (key === 'ArrowDown' ? 1 : -1))
     } else if (key === 'Enter') {
       domEvent.preventDefault()
-      activate(rows[selected], domEvent)
+      activate(rows[selected], { newTab: ctrlKey || metaKey })
     }
   },
   true,
@@ -432,8 +478,25 @@ window.palette_input.addEventListener('input', () => {
   palette.render()
 })
 
+// A row runs on click: Ctrl/Cmd+click or a middle click opens a bookmark in a new tab.
+const onRowClick = (domEvent) => {
+  const el = domEvent.target.closest?.('.palette-item')
+
+  if (!el || (domEvent.type === 'auxclick' && domEvent.button !== 1)) {
+    return
+  }
+
+  domEvent.preventDefault()
+  const newTab = domEvent.ctrlKey || domEvent.metaKey || domEvent.button === 1
+  activate(rows[Number(el.dataset.index)], { newTab })
+}
+
+window.palette_list.addEventListener('click', onRowClick)
+window.palette_list.addEventListener('auxclick', onRowClick)
+
 document.addEventListener('click', ({ target }) => {
-  if (palette.isOpen && !window.palette_box.contains(target)) {
+  // A row the click re-rendered (+N more) is no longer in the page, but the click was inside.
+  if (palette.isOpen && target.isConnected && !window.palette_box.contains(target)) {
     palette.close()
   }
 })

@@ -954,3 +954,23 @@ body {
     transition: none;
   }
 }
+
+/* A note shown from the palette (noter.reveal) */
+
+@keyframes note-flash {
+  0%,
+  50%,
+  100% {
+    box-shadow: 0 4px 8px 0 rgba(0, 0, 0, 0.26), 0 4px 18px 0 rgba(0, 0, 0, 0.18);
+  }
+
+  25%,
+  75% {
+    box-shadow: 0 0 0 4px #7aa7ff, 0 4px 18px 0 rgba(0, 0, 0, 0.18);
+  }
+}
+
+.note.note-flash {
+  z-index: 10;
+  animation: note-flash 1s ease-in-out;
+}

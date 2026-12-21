@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { bootApp } from './helpers/bootApp'
 import { makeNote, NOW, DAY } from './helpers/fixtures'
 
@@ -410,5 +410,180 @@ describe('palette: search', () => {
     await type(app, 'foo')
 
     expect(titles()).toEqual(['foo bar'])
+  })
+})
+
+const rowOf = (text) => rows().find((el) => el.querySelector('.palette-title').textContent === text)
+const choose = async (app, text, opts = {}) => {
+  const index = rows().indexOf(rowOf(text))
+  expect(index).toBeGreaterThanOrEqual(0)
+
+  for (let i = 0; i < index; i++) {
+    key('ArrowDown', {}, input())
+  }
+
+  key('Enter', opts, input())
+  await app.flush()
+}
+
+describe('palette: actions', () => {
+  const site = { url: 'https://docs.test/', title: 'Docs' }
+
+  it('Enter opens a bookmark here, Ctrl+Enter in a new tab', async () => {
+    const app = await boot({ bookmarkTree: tree([site]) })
+
+    await search(app, 'docs')
+    await choose(app, 'Docs')
+    expect(app.chrome.tabs.opened).toEqual([{ op: 'update', url: site.url }])
+    expect(paletteOpen()).toBe(false)
+
+    await search(app, 'docs')
+    await choose(app, 'Docs', { ctrlKey: true })
+    expect(app.chrome.tabs.opened[1]).toEqual({ op: 'create', url: site.url, active: false })
+    expect(paletteOpen()).toBe(false)
+  })
+
+  it('a click opens a bookmark, Ctrl+click and a middle click in a new tab', async () => {
+    const app = await boot({ bookmarkTree: tree([site]) })
+
+    await search(app, 'docs')
+    await app.click(rowOf('Docs'))
+    expect(app.chrome.tabs.opened).toEqual([{ op: 'update', url: site.url }])
+
+    await search(app, 'docs')
+    rowOf('Docs').dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+    await app.flush()
+
+    await search(app, 'docs')
+    rowOf('Docs').dispatchEvent(new window.MouseEvent('auxclick', { bubbles: true, button: 1 }))
+    await app.flush()
+
+    expect(app.chrome.tabs.opened.slice(1)).toEqual([
+      { op: 'create', url: site.url, active: false },
+      { op: 'create', url: site.url, active: false },
+    ])
+    expect(paletteOpen()).toBe(false)
+  })
+
+  it('Enter on a note in another workspace switches to it and shows the note', async () => {
+    const here = makeNote({ msg: 'here', workspace: 0 })
+    const there = makeNote({ msg: 'meeting notes', workspace: 1 })
+    const app = await boot({ notes: [here, there], localStorage: { workspace: 0 } })
+    await app.advance(1000)
+    const writes = app.chrome.storage.local.writes.length
+
+    await search(app, 'meeting')
+    await choose(app, 'meeting notes')
+
+    expect(paletteOpen()).toBe(false)
+    expect(app.ls('workspace')).toBe(1)
+    expect(app.renderedNoteIds()).toEqual([there.id])
+    expect(app.noteEl(there.id).classList.contains('note-flash')).toBe(true)
+    expect(document.activeElement).toBe(app.noteEl(there.id).querySelector('.note-editor'))
+    expect(app.chrome.storage.local.writes.slice(writes)).toEqual([])
+
+    await app.advance(1300)
+    expect(app.noteEl(there.id).classList.contains('note-flash')).toBe(false)
+  })
+
+  it('Enter on a note here does not switch; Ctrl+Enter does the same as Enter', async () => {
+    const note = makeNote({ msg: 'shopping list', workspace: 0 })
+    const app = await boot({ notes: [note], localStorage: { workspace: 0 } })
+    const editor = app.noteEl(note.id).querySelector('.note-editor')
+
+    await search(app, 'shopping')
+    await choose(app, 'shopping list', { ctrlKey: true })
+
+    expect(app.ls('workspace')).toBe(0)
+    expect(app.chrome.tabs.opened).toEqual([])
+    expect(app.noteEl(note.id).classList.contains('note-flash')).toBe(true)
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it('a note removed while the palette is open: Enter only closes it', async () => {
+    const note = makeNote({ msg: 'gone soon', workspace: 1 })
+    const app = await boot({ notes: [note], localStorage: { workspace: 0 } })
+    await app.advance(1000)
+
+    await search(app, 'gone')
+    app.chrome.simulateExternalChange({ [`note_${note.id}`]: { oldValue: note } })
+    await app.advance(1000)
+    await choose(app, 'gone soon')
+
+    expect(paletteOpen()).toBe(false)
+    expect(app.ls('workspace')).toBe(0)
+  })
+
+  it('New note: in the middle of the screen, ready to type', async () => {
+    const app = await boot()
+
+    await search(app, '>new')
+    await choose(app, 'New note')
+
+    const [note] = app.storedNotes()
+    expect(note).toMatchObject({ x: 650, y: 400, workspace: 0 })
+    expect(document.activeElement).toBe(app.noteEl(note.id).querySelector('.note-editor'))
+  })
+
+  it('Sort notes, Workspace n, Trash and Settings run', async () => {
+    const note = makeNote({ msg: 'a', x: 900, y: 700 })
+    const app = await boot({ notes: [note], localStorage: { workspace: 0 } })
+    await app.advance(1000)
+
+    await search(app, '>sort')
+    await choose(app, 'Sort notes')
+    expect(app.storedNotes()[0].updatedAt).toBe(Date.now())
+
+    await search(app, '>')
+    await choose(app, 'Workspace 1')
+    expect(app.ls('workspace')).toBe(1)
+
+    await search(app, '>trash')
+    await choose(app, 'Trash')
+    expect(app.ls('workspace')).toBe(TRASH)
+
+    await search(app, '>settings')
+    await choose(app, 'Settings')
+    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(false)
+  })
+
+  it('Next and Previous wallpaper slide through the wallpapers', async () => {
+    const app = await boot()
+    const wall = () => document.querySelector('#wall').style.backgroundImage
+
+    await search(app, '>next wall')
+    await choose(app, 'Next wallpaper')
+    expect(wall()).toContain('img/w1.jpg')
+
+    await search(app, '>previous wall')
+    await choose(app, 'Previous wallpaper')
+    expect(wall()).toContain('img/w0.jpg')
+  })
+
+  it('Backup downloads a backup', async () => {
+    const app = await boot()
+    let download = null
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+      download = this.download
+    })
+
+    await search(app, '>backup')
+    await choose(app, 'Backup')
+    await app.waitFor(() => download)
+
+    expect(download).toMatch(/^sein-backup-/)
+  })
+})
+
+describe('palette: +N more by click', () => {
+  it('a click on +N more opens the group and keeps the palette open', async () => {
+    const notes = [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}` }))
+    const app = await boot({ notes })
+    await search(app, 'qz')
+
+    await app.click(rows().find((el) => el.dataset.kind === 'more'))
+
+    expect(paletteOpen()).toBe(true)
+    expect(kinds().filter((k) => k === 'note')).toHaveLength(20)
   })
 })

@@ -1962,6 +1962,46 @@ noter.switchWorkspace = async (workspace) => {
   }
 }
 
+// How long a revealed note flashes (see .note-flash).
+const FLASH_MS = 1200
+
+// Show a note: switch to its workspace if it is not the one shown, flash it, and put the caret at the end of its
+// text. Resolves false, doing nothing, for a note no longer in memory or in the trash.
+noter.reveal = async (id) => {
+  const note = findNote(id)
+
+  if (!note || note.workspace === TRASH) {
+    return false
+  }
+
+  if (note.workspace !== currentWorkspace()) {
+    await noter.switchWorkspace(note.workspace)
+  }
+
+  const dom = noteElement(note.id)
+  const editor = dom?.querySelector('.note-editor')
+
+  if (!editor) {
+    return false
+  }
+
+  dom.classList.remove('note-flash')
+  dom.classList.add('note-flash')
+  const stop = () => dom.classList.remove('note-flash')
+  dom.addEventListener('animationend', stop, { once: true })
+  setTimeout(stop, FLASH_MS)
+
+  editor.focus()
+  const range = document.createRange()
+  range.selectNodeContents(editor)
+  range.collapse(false)
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
+
+  return true
+}
+
 // How many notes are in the trash: memory for the notes it holds, the index for the others.
 noter.trashCount = () => {
   const ids = new Set(noteIndex.ids((entry) => entry.w === TRASH))
