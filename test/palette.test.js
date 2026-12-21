@@ -587,3 +587,68 @@ describe('palette: +N more by click', () => {
     expect(kinds().filter((k) => k === 'note')).toHaveLength(20)
   })
 })
+
+describe('palette: review fixes', () => {
+  it('opening closes the Settings panel', async () => {
+    const app = await boot()
+    await app.menu('#menu_settings')
+    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(false)
+
+    await open(app)
+
+    expect(paletteOpen()).toBe(true)
+    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(true)
+  })
+
+  it('Escape puts the caret back where it was in the note', async () => {
+    const note = makeNote({ msg: 'hello world' })
+    const app = await boot({ notes: [note] })
+    const editor = document.querySelector(`[note-editor-id="${note.id}"]`)
+    editor.focus()
+    const range = document.createRange()
+    range.setStart(editor.firstChild, 5)
+    range.collapse(true)
+    window.getSelection().removeAllRanges()
+    window.getSelection().addRange(range)
+
+    ctrlP(editor)
+    await app.flush()
+    // Chrome moves the selection into the focused input; jsdom does not.
+    window.getSelection().removeAllRanges()
+    key('Escape', {}, input())
+    await app.flush()
+
+    const caret = window.getSelection().getRangeAt(0)
+    expect(document.activeElement).toBe(editor)
+    expect(caret.startContainer).toBe(editor.firstChild)
+    expect(caret.startOffset).toBe(5)
+    expect(caret.collapsed).toBe(true)
+  })
+
+  it('keys that end an IME composition are left to it', async () => {
+    const app = await boot({ bookmarkTree: tree([{ url: 'https://docs.test/', title: 'Docs' }]) })
+    await search(app, 'docs')
+
+    key('Enter', { isComposing: true }, input())
+    key('Escape', { isComposing: true }, input())
+    key('ArrowDown', { isComposing: true }, input())
+    await app.flush()
+
+    expect(paletteOpen()).toBe(true)
+    expect(app.chrome.tabs.opened).toEqual([])
+    expect(selected()).toBe(0)
+  })
+
+  it('typing does not parse the notes again', async () => {
+    const notes = [...Array(30).keys()].map((n) => makeNote({ msg: `note <b>${n}</b> about things` }))
+    const app = await boot({ notes })
+    await search(app, 'no')
+
+    const create = vi.spyOn(document, 'createElement')
+    await type(app, 'not')
+    await type(app, 'note')
+
+    expect(create.mock.calls.filter(([tag]) => tag === 'template')).toHaveLength(0)
+    expect(kinds().filter((k) => k === 'note').length).toBeGreaterThan(0)
+  })
+})

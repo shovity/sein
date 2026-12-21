@@ -5,8 +5,9 @@ const normalizeChar = (ch) => ch.normalize('NFD').replace(/\p{M}/gu, '').replace
 
 export const normalize = (text) => [...String(text)].map(normalizeChar).join('')
 
-// The normalized text, and for each of its characters the index in `text` it came from.
-const prepare = (text) => {
+// The normalized text, and for each of its characters the index in `text` it came from. Worth keeping for a text
+// matched again and again (match takes it in place of the text).
+export const prepare = (text) => {
   let norm = ''
   const from = []
   let index = 0
@@ -47,7 +48,7 @@ const merge = (ranges) =>
 /**
  * Match `query` (already normalized and trimmed) against `text`.
  * @param  {string}  query
- * @param  {string}  text
+ * @param  {string|Object} text, or what prepare(text) returned
  * @param  {boolean} [loose=true] also match the query's letters in order, not only a substring
  * @return {{ score: number, ranges: number[][] } | null} ranges index `text`, as [start, end)
  */
@@ -56,7 +57,7 @@ export const match = (query, text, loose = true) => {
     return null
   }
 
-  const prepared = prepare(text)
+  const prepared = typeof text === 'string' ? prepare(text) : text
   const { norm } = prepared
   let best = null
 

@@ -3,7 +3,7 @@
 import event from './core/event'
 import logger from './core/logger'
 import storage from './core/storage'
-import { match, normalize, highlight } from './core/match'
+import { match, normalize, highlight, prepare } from './core/match'
 import menu from './menu'
 import noter from './noter'
 
@@ -23,6 +23,7 @@ let bookmarks = []
 let rows = []
 let selected = 0
 let restoreTo = null
+let restoreCaret = null
 
 const ICON_NOTE =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" ' +
@@ -82,18 +83,34 @@ export const noteText = (msg) => {
 
 const edited = (note) => note.editedAt ?? note.updatedAt ?? 0
 
+// What a note is searched by, kept while its html stays the same: parsing and normalizing every note on every
+// keystroke would be slow with many notes.
+const noteCache = new Map()
+
+const searchable = (note) => {
+  const cached = noteCache.get(note.id)
+
+  if (cached?.msg === note.msg) {
+    return cached.item
+  }
+
+  const text = noteText(note.msg)
+  const title =
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) || ''
+  const item = { text, title, preparedTitle: prepare(title), preparedText: prepare(text) }
+
+  noteCache.set(note.id, { msg: note.msg, item })
+  return item
+}
+
 // The notes that can be found: every workspace in memory but the trash, and only those with some text.
 const searchableNotes = () =>
   noter.notes
     .filter((note) => note.workspace !== TRASH)
-    .map((note) => {
-      const text = noteText(note.msg)
-      const lines = text
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-      return { note, text, title: lines[0] || '' }
-    })
+    .map((note) => ({ note, ...searchable(note) }))
     .filter((item) => item.title)
 
 const commands = () => {
@@ -190,8 +207,8 @@ const find = (query) => {
     .map((item) => ({
       item,
       found: best(query, [
-        [item.title, 1, true],
-        [item.text, 0.7, false],
+        [item.preparedTitle, 1, true],
+        [item.preparedText, 0.7, false],
       ]),
     }))
     .filter((hit) => hit.found)
@@ -412,13 +429,31 @@ const readBookmarks = () => {
   }
 }
 
+// Where the caret was, when it was in the element that had the focus (a note): focusing that element again does not
+// bring it back.
+const caretIn = (el) => {
+  const selection = window.getSelection()
+
+  if (el?.getAttribute?.('contenteditable') !== 'true' || !selection.rangeCount) {
+    return null
+  }
+
+  const range = selection.getRangeAt(0)
+  return el.contains(range.startContainer) ? range.cloneRange() : null
+}
+
 palette.open = () => {
   restoreTo = document.activeElement
+  restoreCaret = caretIn(restoreTo)
+  noteCache.clear()
   palette.isOpen = true
 
   if (menu.isOpen) {
     menu.close()
   }
+
+  // Above the settings panel would still leave it open under the palette.
+  event.emit('setting_close')
 
   window.palette_input.value = ''
   selected = 0
@@ -437,9 +472,16 @@ palette.close = ({ restoreFocus = true } = {}) => {
 
   if (restoreFocus && restoreTo?.isConnected) {
     restoreTo.focus()
+
+    if (restoreCaret) {
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(restoreCaret)
+    }
   }
 
   restoreTo = null
+  restoreCaret = null
 }
 
 window.addEventListener(
@@ -454,7 +496,8 @@ window.addEventListener(
       return
     }
 
-    if (!palette.isOpen) {
+    // A key that ends an IME composition belongs to it.
+    if (!palette.isOpen || domEvent.isComposing || domEvent.keyCode === 229) {
       return
     }
 

@@ -780,7 +780,8 @@ body {
 #palette {
   position: fixed;
   inset: 0;
-  z-index: 16;
+  /* Above the settings panel (20) and the image modal (50). */
+  z-index: 55;
   background: rgba(0, 0, 0, 0.35);
   opacity: 0;
   visibility: hidden;
