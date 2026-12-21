@@ -107,6 +107,12 @@ const touch = (note) => {
   note.updatedAt = Math.max(Date.now(), (note.updatedAt || 0) + 1)
 }
 
+// A change to the note's content by the user: also marks when it was last edited (the palette's Recent notes).
+const edit = (note) => {
+  touch(note)
+  note.editedAt = note.updatedAt
+}
+
 const findNote = (id) => noter.notes.find((note) => note.id == id)
 const noteElement = (id) => document.getElementById(`noteid_${id}`)
 
@@ -688,7 +694,7 @@ noter.createElement = (note) => {
 // Add a new note: give it an id, keep it and show it.
 noter.add = (note) => {
   note.id = Date.now().toString()
-  touch(note)
+  edit(note)
   noter.notes.push(note)
 
   window.note_box.appendChild(noter.createElement(note))
@@ -815,7 +821,7 @@ noter.handleOnChange = ({ target, key }) => {
   }
 
   note.msg = serialize(target)
-  touch(note)
+  edit(note)
 
   noter.save()
 }
@@ -879,7 +885,7 @@ const pasteImageFiles = async (editor, files, range) => {
 
     if (note) {
       note.msg += pasted.map(imageHtml).join('')
-      touch(note)
+      edit(note)
       noter.save()
     }
 
