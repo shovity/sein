@@ -2,6 +2,7 @@
 // workspace but the trash (in memory, see noter.loadAll), and the click menu's commands.
 import logger from './core/logger'
 import storage from './core/storage'
+import { match, normalize, highlight } from './core/match'
 import menu from './menu'
 import noter from './noter'
 
@@ -16,6 +17,7 @@ const palette = { isOpen: false }
 
 // Read on each open.
 let sites = []
+let bookmarks = []
 
 let rows = []
 let selected = 0
@@ -110,41 +112,177 @@ const commands = () => {
 
 const favicon = (url) => `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(url)}&size=32`
 
-const bookmarkRow = (site) => ({
+const title = (text, found) => highlight(text, found?.ranges, escapeHtml)
+
+const bookmarkRow = (site, found) => ({
   kind: 'bookmark',
   id: site.url,
-  title: escapeHtml(site.title || site.url),
+  title: title(site.title || site.url, found),
   sub: escapeHtml(hostname(site.url)),
   icon: `<img src="${escapeHtml(favicon(site.url))}" alt="">`,
 })
 
-const noteRow = ({ note, title }) => ({
+const noteRow = ({ note, title: text }, found) => ({
   kind: 'note',
   id: String(note.id),
-  title: escapeHtml(title),
+  title: title(text, found),
   sub: `WS ${note.workspace}`,
   icon: ICON_NOTE,
 })
 
-const commandRow = (command) => ({
+const commandRow = (command, found) => ({
   kind: 'command',
   id: command.id,
-  title: escapeHtml(command.title),
+  title: title(command.title, found),
   sub: '',
   icon: ICON_COMMAND,
 })
 
+const KINDS = ['bookmark', 'note', 'command']
+const LABELS = { bookmark: 'Bookmarks', note: 'Notes', command: 'Commands' }
+const PLURAL = { bookmark: 'bookmarks', note: 'notes', command: 'commands' }
+
+// Rows shown at most while searching, and the least a group with results keeps of them.
+const TOTAL = 12
+const MIN = 2
+
+// Groups opened in full through their `+N more` row, until the query changes.
+let expanded = new Set()
+
+// The bookmarks, tree first, then the Most visited sites not in it.
+const allBookmarks = () => {
+  const seen = new Set(bookmarks.map((site) => site.url))
+  return [...bookmarks, ...sites.filter((site) => !seen.has(site.url))]
+}
+
+// An item's best match over its fields: [text, weight, loose]. The title (the first field) is highlighted.
+const best = (query, fields) => {
+  let found = null
+
+  fields.forEach(([text, weight, loose], i) => {
+    const result = match(query, text, loose)
+
+    if (result && (!found || result.score * weight > found.score)) {
+      found = { score: result.score * weight, ranges: i === 0 ? result.ranges : [] }
+    }
+  })
+
+  return found
+}
+
+const sortFound = (list) => list.sort((a, b) => b.found.score - a.found.score || b.order - a.order)
+
+// The matches of each kind, best first: { bookmark: [{ row, found, order }], ... }.
+const find = (query) => {
+  const bookmarkHits = allBookmarks()
+    .map((site) => ({
+      site,
+      found: best(query, [
+        [site.title, 1, true],
+        [site.url, 0.5, false],
+      ]),
+    }))
+    .filter((hit) => hit.found)
+    .map(({ site, found }) => ({ row: bookmarkRow(site, found), found, order: 0 }))
+
+  const noteHits = searchableNotes()
+    .map((item) => ({
+      item,
+      found: best(query, [
+        [item.title, 1, true],
+        [item.text, 0.7, false],
+      ]),
+    }))
+    .filter((hit) => hit.found)
+    .map(({ item, found }) => ({ row: noteRow(item, found), found, order: edited(item.note) }))
+
+  const commandHits = commands()
+    .map((command) => ({ command, found: best(query, [[command.title, 1, true]]) }))
+    .filter((hit) => hit.found)
+    .map(({ command, found }) => ({ row: commandRow(command, found), found, order: 0 }))
+
+  return { bookmark: sortFound(bookmarkHits), note: sortFound(noteHits), command: sortFound(commandHits) }
+}
+
+// How many rows each group shows: the TOTAL best over all groups, each group with results keeping at least MIN (or
+// all it has) by taking from the largest.
+const allocate = (found) => {
+  const all = KINDS.flatMap((kind) => found[kind].map((hit) => ({ kind, score: hit.found.score })))
+  const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0]))
+
+  all
+    .sort((a, b) => b.score - a.score)
+    .slice(0, TOTAL)
+    .forEach(({ kind }) => counts[kind]++)
+
+  for (const kind of KINDS) {
+    const want = Math.min(MIN, found[kind].length)
+
+    while (counts[kind] < want) {
+      const donor = KINDS.filter((k) => counts[k] > MIN).sort((a, b) => counts[b] - counts[a])[0]
+
+      if (!donor) {
+        break
+      }
+
+      counts[donor]--
+      counts[kind]++
+    }
+  }
+
+  return counts
+}
+
+const moreRow = (kind, count) => ({
+  kind: 'more',
+  id: kind,
+  title: `+${count} more ${PLURAL[kind]}`,
+  sub: '',
+  icon: '',
+})
+
 // The groups to show: [{ label, rows }].
 const sections = () => {
-  const recent = searchableNotes()
-    .sort((a, b) => edited(b.note) - edited(a.note))
-    .slice(0, EMPTY_NOTES)
+  const text = window.palette_input.value.trim()
 
-  return [
-    { label: 'Most visited', rows: sites.slice(0, EMPTY_SITES).map(bookmarkRow) },
-    { label: 'Recent notes', rows: recent.map(noteRow) },
-    { label: 'Commands', rows: commands().slice(0, EMPTY_COMMANDS).map(commandRow) },
-  ]
+  if (!text) {
+    const recent = searchableNotes()
+      .sort((a, b) => edited(b.note) - edited(a.note))
+      .slice(0, EMPTY_NOTES)
+
+    return [
+      { label: 'Most visited', rows: sites.slice(0, EMPTY_SITES).map((site) => bookmarkRow(site)) },
+      { label: 'Recent notes', rows: recent.map((item) => noteRow(item)) },
+      {
+        label: 'Commands',
+        rows: commands()
+          .slice(0, EMPTY_COMMANDS)
+          .map((command) => commandRow(command)),
+      },
+    ]
+  }
+
+  // `>`: the commands only, all that match (all of them for `>` alone).
+  if (text.startsWith('>')) {
+    const query = normalize(text.slice(1).trim())
+    const rows = query ? find(query).command.map((hit) => hit.row) : commands().map((command) => commandRow(command))
+
+    return [{ label: LABELS.command, rows }]
+  }
+
+  const found = find(normalize(text))
+  const counts = allocate(found)
+
+  return KINDS.map((kind) => {
+    const shown = expanded.has(kind) ? found[kind].length : counts[kind]
+    const rows = found[kind].slice(0, shown).map((hit) => hit.row)
+
+    if (found[kind].length > shown) {
+      rows.push(moreRow(kind, found[kind].length - shown))
+    }
+
+    return { label: LABELS[kind], rows }
+  })
 }
 
 const rowHtml = (row, index) => `
@@ -173,6 +311,7 @@ palette.render = () => {
     }
   }
 
+  selected = Math.min(selected, Math.max(0, rows.length - 1))
   window.palette_list.innerHTML = html || '<div class="palette-empty">No results</div>'
 }
 
@@ -188,10 +327,36 @@ const select = (index) => {
   items[selected]?.scrollIntoView?.({ block: 'nearest' })
 }
 
+// Run a row: `+N more` opens its group in full, on its first row not shown before.
+const activate = (row) => {
+  if (row?.kind === 'more') {
+    const index = rows.indexOf(row)
+    expanded.add(row.id)
+    palette.render()
+    select(index)
+  }
+}
+
+// The bookmark tree, flattened: links only (folders are walked, `javascript:` links cannot run here).
+const flatten = (nodes, out = []) => {
+  for (const node of nodes || []) {
+    if (node.url && !/^javascript:/i.test(node.url)) {
+      out.push({ url: node.url, title: node.title || '' })
+    }
+
+    flatten(node.children, out)
+  }
+
+  return out
+}
+
 const readBookmarks = () => {
   const reads = [
     Promise.resolve(chrome.topSites.get()).then((tops) => {
       sites = tops || []
+    }),
+    Promise.resolve(chrome.bookmarks.getTree()).then((tree) => {
+      bookmarks = flatten(tree)
     }),
     noter.loadAll(),
   ]
@@ -211,6 +376,7 @@ palette.open = () => {
 
   window.palette_input.value = ''
   selected = 0
+  expanded = new Set()
   window.palette.classList.add('open')
   window.palette_input.focus()
 
@@ -252,6 +418,9 @@ window.addEventListener(
     } else if (key === 'ArrowDown' || key === 'ArrowUp') {
       domEvent.preventDefault()
       select(selected + (key === 'ArrowDown' ? 1 : -1))
+    } else if (key === 'Enter') {
+      domEvent.preventDefault()
+      activate(rows[selected], domEvent)
     }
   },
   true,
@@ -259,6 +428,7 @@ window.addEventListener(
 
 window.palette_input.addEventListener('input', () => {
   selected = 0
+  expanded = new Set()
   palette.render()
 })
 

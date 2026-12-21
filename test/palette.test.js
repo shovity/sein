@@ -222,3 +222,193 @@ describe('palette: empty input', () => {
     expect(groups()).toEqual(['Commands'])
   })
 })
+
+const marks = () => [...document.querySelectorAll('#palette_list .palette-title mark')].map((el) => el.textContent)
+const search = async (app, text) => {
+  await open(app)
+  await type(app, text)
+}
+
+describe('palette: search', () => {
+  it('matches without accents, both ways', async () => {
+    const bill = makeNote({ msg: 'Hóa đơn điện nước' })
+    const trip = makeNote({ msg: 'Đà Lạt tháng 1' })
+    const app = await boot({ notes: [bill, trip] })
+
+    await search(app, 'hoa don')
+    expect(titles()).toEqual(['Hóa đơn điện nước'])
+    expect(marks()).toEqual(['Hóa đơn'])
+
+    await type(app, 'HÓA')
+    expect(titles()).toEqual(['Hóa đơn điện nước'])
+
+    await type(app, 'da lat')
+    expect(titles()).toEqual(['Đà Lạt tháng 1'])
+  })
+
+  it('a substring ranks above letters in order', async () => {
+    const app = await boot({
+      bookmarkTree: tree([
+        { url: 'https://playwright.dev/', title: 'Playwright docs' },
+        { url: 'https://pwd.test/', title: 'PWD manual' },
+      ]),
+    })
+
+    await search(app, 'pwd')
+    expect(groups()).toEqual(['Bookmarks'])
+    expect(titles()).toEqual(['PWD manual', 'Playwright docs'])
+    expect(marks()).toEqual(['PWD', 'P', 'w', 'd'])
+  })
+
+  it('the start of a title ranks above a word start, above the middle of a word', async () => {
+    const notes = ['explanation', 'my plan', 'plan Q1'].map((msg) => makeNote({ msg, editedAt: NOW - DAY }))
+    const app = await boot({ notes })
+
+    await search(app, 'plan')
+    expect(titles()).toEqual(['plan Q1', 'my plan', 'explanation'])
+  })
+
+  it('finds a note by a later line, and shows its first line', async () => {
+    const note = makeNote({ msg: 'Server notes<br>cron at 03:00<div>logs in /var/log</div>' })
+    const app = await boot({ notes: [note] })
+
+    await search(app, '/var/log')
+    expect(titles()).toEqual(['Server notes'])
+    expect(rows()[0].querySelector('.palette-sub').textContent).toBe('WS 0')
+  })
+
+  it('searches the visible text of a note only', async () => {
+    const note = makeNote({ msg: '<b class="abc123">hello</b>' })
+    const app = await boot({ notes: [note] })
+
+    await search(app, 'abc123')
+    expect(document.querySelector('.palette-empty').textContent).toBe('No results')
+
+    await type(app, 'hello')
+    expect(titles()).toEqual(['hello'])
+  })
+
+  it('shows titles as text, never as markup', async () => {
+    const evil = '<img src=x onerror=alert(1)>'
+    const note = makeNote({ msg: '&lt;b&gt;bold&lt;/b&gt;' })
+    const app = await boot({ notes: [note], bookmarkTree: tree([{ url: 'https://evil.test/', title: evil }]) })
+
+    await search(app, 'onerror')
+    expect(titles()).toEqual([evil])
+    expect(document.querySelector('#palette_list .palette-title img')).toBeNull()
+
+    await type(app, 'bold')
+    expect(titles()).toEqual(['<b>bold</b>'])
+  })
+
+  it('never finds a note in the trash', async () => {
+    const trashed = makeNote({ msg: 'secret plan', workspace: TRASH, removeAt: NOW })
+    const app = await boot({ notes: [trashed] })
+    await app.advance(1000)
+
+    await search(app, 'secret')
+    expect(document.querySelector('.palette-empty').textContent).toBe('No results')
+  })
+
+  it('finds bookmarks by url, and lists a site once when it is in both lists', async () => {
+    const app = await boot({
+      topSites: [{ url: 'https://github.com/', title: 'GitHub top' }],
+      bookmarkTree: tree([
+        { title: 'Dev', children: [{ url: 'https://github.com/', title: 'GitHub' }] },
+        { url: 'javascript:alert(1)', title: 'Bookmarklet github' },
+      ]),
+    })
+
+    await search(app, 'github.com')
+    expect(titles()).toEqual(['GitHub'])
+    expect(rows()[0].querySelector('.palette-sub').textContent).toBe('github.com')
+  })
+
+  it('lists the groups that have results, in order', async () => {
+    const note = makeNote({ msg: 'settings to try' })
+    const app = await boot({ notes: [note], bookmarkTree: tree([{ url: 'https://s.test/', title: 'Settings page' }]) })
+
+    await search(app, 'settings')
+    expect(groups()).toEqual(['Bookmarks', 'Notes', 'Commands'])
+  })
+
+  it('shows 12 rows in all, at least 2 per group, with +N more', async () => {
+    const marks20 = [...Array(20).keys()].map((n) => ({ url: `https://b${n}.test/`, title: `qz bookmark ${n}` }))
+    const notes = [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}` }))
+    const app = await boot({ notes, bookmarkTree: tree(marks20) })
+
+    await search(app, 'qz')
+    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(10)
+    expect(kinds().filter((k) => k === 'note')).toHaveLength(2)
+    expect(
+      rows()
+        .filter((el) => el.dataset.kind === 'more')
+        .map((el) => el.textContent.trim()),
+    ).toEqual(['+10 more bookmarks', '+18 more notes'])
+  })
+
+  it('a group with few results leaves its rows to the others', async () => {
+    const notes = [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}` }))
+    const app = await boot({ notes, bookmarkTree: tree([{ url: 'https://b.test/', title: 'qz one' }]) })
+
+    await search(app, 'qz')
+    expect(kinds()).toEqual(['bookmark', ...Array(11).fill('note'), 'more'])
+  })
+
+  it('+N more shows the whole group, until the query changes', async () => {
+    const marks20 = [...Array(20).keys()].map((n) => ({ url: `https://b${n}.test/`, title: `qz bookmark ${n}` }))
+    const notes = [...Array(20).keys()].map((n) => makeNote({ msg: `about qz ${n}` }))
+    const app = await boot({ notes, bookmarkTree: tree(marks20) })
+    await search(app, 'qz')
+
+    for (let i = 0; i < 10; i++) {
+      key('ArrowDown', {}, input())
+    }
+
+    expect(rows()[selected()].dataset.kind).toBe('more')
+    key('Enter', {}, input())
+    await app.flush()
+
+    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(20)
+    expect(selected()).toBe(10)
+    expect(titles()[10]).toBe('qz bookmark 10')
+
+    await type(app, 'qz ')
+    expect(kinds().filter((k) => k === 'bookmark')).toHaveLength(10)
+  })
+
+  it('> lists only commands, all of them', async () => {
+    const note = makeNote({ msg: 'workspace notes' })
+    const app = await boot({ notes: [note] })
+
+    await search(app, '>')
+    expect(groups()).toEqual(['Commands'])
+    expect(titles()).toEqual([
+      'New note',
+      'Sort notes',
+      'Settings',
+      'Workspace 0',
+      'Workspace 1',
+      'Trash',
+      'Next wallpaper',
+      'Previous wallpaper',
+      'Backup',
+    ])
+
+    await type(app, '>work')
+    expect(titles()).toEqual(['Workspace 0', 'Workspace 1'])
+  })
+
+  it('follows the notes in memory', async () => {
+    const app = await boot()
+    await search(app, 'foo')
+    expect(rows()).toHaveLength(0)
+
+    const note = makeNote({ msg: 'foo bar', updatedAt: NOW })
+    app.chrome.simulateExternalChange({ [`note_${note.id}`]: { newValue: note } })
+    await app.advance(1000)
+    await type(app, 'foo')
+
+    expect(titles()).toEqual(['foo bar'])
+  })
+})
