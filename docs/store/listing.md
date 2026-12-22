@@ -92,8 +92,10 @@ No account or login is needed. Open a new tab after installing.
 4. Bookmarks and most visited sites: move the mouse to the right edge of the screen; a panel slides out. On a fresh
    profile it lists only what the profile has, so add a bookmark to the Bookmarks bar or visit a few
    sites first.
-5. Wallpaper: in the right-click menu, the arrows switch the wallpaper and the tick offers it to new tabs.
-   In Settings, click a wallpaper tile to turn it on or off, or the + of an empty tile to upload an image or video.
+5. Wallpaper: in the right-click menu, click an arrow to show another wallpaper, then the tick to offer it to new
+   tabs. Only one wallpaper is on at first, and its tick is greyed out: new tabs need at least one. In Settings,
+   click a wallpaper tile to turn it on or off (the last one on stays on), or the + of an empty tile to upload an
+   image or video.
 6. Backup / Restore: in Settings, "Backup data" downloads a JSON file, "Restore from file" loads it back.
 
 The optional sync (Settings > Sync) needs the user's own server and is off by default. Note content received from

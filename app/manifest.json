@@ -1,7 +1,7 @@
 {
   "name": "SEIN",
   "description": "A calm new tab: your own wallpapers, most visited sites and bookmarks, and sticky notes in workspaces, stored on your device.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "icons": {
     "16": "img/16.png",
     "48": "img/48.png",
