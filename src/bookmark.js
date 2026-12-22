@@ -49,7 +49,8 @@ bookmark.createParent = (node) => {
   const label = node.title
   const childs = node.children.map(bookmark.create).join('')
   const parentId = `${label}-${node.parentId || 'root'}`
-  const status = storage[stateKey(parentId)] || 'open'
+  // Only the two states the bar writes: a restored backup can hold anything under this key.
+  const status = storage[stateKey(parentId)] === 'close' ? 'close' : 'open'
 
   return `
     <div class="parent ${status}">

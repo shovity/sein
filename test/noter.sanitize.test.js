@@ -103,3 +103,26 @@ describe('other note fields shown as html', () => {
     expect(document.querySelector('#injected')).toBeNull()
   })
 })
+
+describe('more html sinks', () => {
+  it('drops SVG animation that could set a link to a script url', async () => {
+    const note = makeNote({
+      msg: '<svg><a><animate attributeName="href" values="javascript:alert(1)"></animate><set attributeName="href" to="javascript:alert(2)"></set><text>x</text></a></svg>',
+    })
+    const app = await boot([note])
+    const editor = editorOf(app, note.id)
+
+    expect(editor.querySelector('animate, set')).toBeNull()
+    expect(editor.querySelector('svg text').textContent).toBe('x')
+  })
+
+  it('a bookmark folder state from a restored backup cannot inject markup', async () => {
+    await bootApp({
+      topSites: [{ url: 'https://a.test/', title: 'A' }],
+      localStorage: { 'bookmark:parent:Most visited-root': 'open"><b id="injected">x</b><div class="' },
+    })
+
+    expect(document.querySelector('#injected')).toBeNull()
+    expect(document.querySelector('#bookmark_bar .parent').className).toBe('parent open')
+  })
+})

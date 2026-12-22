@@ -15,7 +15,9 @@ const parse = (html) => {
 
 // Elements a note never shows: scripts and anything that loads or runs other content.
 const DROPPED =
-  'script,noscript,template,iframe,frame,frameset,object,embed,applet,portal,base,link,meta,style,form,input,button,textarea,select'
+  'script,noscript,template,iframe,frame,frameset,object,embed,applet,portal,base,link,meta,style,form,input,button,textarea,select,' +
+  // SVG animation can set an attribute (an href) to any value, past the attribute checks below.
+  'animate,set,animateMotion,animateTransform,discard,foreignObject,use'
 const URL_ATTRS = new Set([
   'href',
   'src',
