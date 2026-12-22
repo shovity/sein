@@ -13,6 +13,52 @@ const parse = (html) => {
   return template
 }
 
+// Elements a note never shows: scripts and anything that loads or runs other content.
+const DROPPED =
+  'script,noscript,template,iframe,frame,frameset,object,embed,applet,portal,base,link,meta,style,form,input,button,textarea,select'
+const URL_ATTRS = new Set([
+  'href',
+  'src',
+  'srcset',
+  'action',
+  'formaction',
+  'xlink:href',
+  'poster',
+  'background',
+  'ping',
+])
+// `javascript:` and the like (checked once blanks and control characters are taken out).
+const SCRIPT_URL = /^(?:javascript|vbscript|data):/i
+const IMAGE_DATA = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);/i
+
+// Note html with nothing that can run: no scripts or embedded documents, no `on*` handlers, no `javascript:` (or
+// other script) URLs; only an image keeps a `data:` image. Notes come from storage, other tabs and the sync server, so their
+// html is data: it goes through here before it reaches the page. Returns an inert fragment.
+export const sanitize = (html) => {
+  const root = parse(html || '').content
+
+  root.querySelectorAll(DROPPED).forEach((el) => el.remove())
+
+  for (const el of root.querySelectorAll('*')) {
+    for (const { name, value } of [...el.attributes]) {
+      const lower = name.toLowerCase()
+
+      if (lower.startsWith('on') || lower === 'srcdoc' || lower === 'contenteditable') {
+        el.removeAttribute(name)
+      } else if (URL_ATTRS.has(lower)) {
+        // eslint-disable-next-line no-control-regex
+        const url = value.replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
+
+        if (SCRIPT_URL.test(url) && !(lower === 'src' && el.localName === 'img' && IMAGE_DATA.test(url))) {
+          el.removeAttribute(name)
+        }
+      }
+    }
+  }
+
+  return root
+}
+
 // The hashes `msg` references, each once, in order.
 export const imageRefs = (msg) => [...new Set(Array.from(msg?.matchAll(REF) ?? [], (match) => match[1]))]
 

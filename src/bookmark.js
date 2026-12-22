@@ -6,6 +6,16 @@ const bookmark = {
 
 const stateKey = (parentId) => `bookmark:parent:${parentId}`
 
+// Bookmark titles and urls are text, never html.
+const escape = (text) =>
+  String(text ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]),
+  )
+
+// A bookmarklet (`javascript:` url) would run code on this page: it is not shown.
+const SCRIPT_URL = /^\s*javascript:/i
+
 /**
  * HTML of one bookmark. A folder renders as its own group, after the current one.
  * @param  {Object} node
@@ -19,10 +29,14 @@ bookmark.create = (node) => {
     return ''
   }
 
+  if (!url || SCRIPT_URL.test(url)) {
+    return ''
+  }
+
   return `
-    <a class="item" href="${url}">
-        <img src="${chrome.runtime.getURL('/_favicon/')}?pageUrl=${url}">
-        <div class="title">${title}</div>
+    <a class="item" href="${escape(url)}">
+        <img src="${chrome.runtime.getURL('/_favicon/')}?pageUrl=${escape(url)}">
+        <div class="title">${escape(title)}</div>
     </a>`
 }
 
@@ -39,9 +53,9 @@ bookmark.createParent = (node) => {
 
   return `
     <div class="parent ${status}">
-        <div class="parent-header" data-parent-id="${parentId}">
+        <div class="parent-header" data-parent-id="${escape(parentId)}">
             <span class="icon icon-folder"></span>
-            <div class="label">${label}</div>
+            <div class="label">${escape(label)}</div>
         </div>
         <div class="stopgrap"></div>
         <div class="parent-childs">${childs}</div>

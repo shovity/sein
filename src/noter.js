@@ -8,7 +8,7 @@ import images from './core/images'
 import noteIndex from './core/noteIndex'
 import { WORKSPACES } from './core/workspaces'
 import { dataUrlToBlob, blobToDataUrl } from './core/dataUrl'
-import { imageRefs, extractImages, serialize, attachImages, inlineImages } from './core/noteHtml'
+import { imageRefs, extractImages, serialize, attachImages, inlineImages, sanitize } from './core/noteHtml'
 
 const TRASH = -1
 const DAY = 864e5
@@ -674,6 +674,21 @@ noter.createObject = (note) => ({
   ...note,
 })
 
+// An element with these attributes and, if given, this text.
+const make = (tag, attrs, text) => {
+  const el = document.createElement(tag)
+
+  for (const [name, value] of Object.entries(attrs)) {
+    el.setAttribute(name, value)
+  }
+
+  if (text !== undefined) {
+    el.textContent = text
+  }
+
+  return el
+}
+
 noter.createElement = (note) => {
   const dom = document.createElement('div')
 
@@ -681,21 +696,26 @@ noter.createElement = (note) => {
   dom.style.transform = `translate(${note.x}px, ${note.y}px)`
   dom.setAttribute('note-status', note.status || 'default')
 
-  dom.innerHTML = `
-    <div class="note-controls" note-move-id="${note.id}">
-        <div class="note-remove" click-emit="note_remove:${note.id}">&times;</div>
-    </div>
-    <div class="note-rainbow">
-        <div click-emit="note_mark:${note.id},primary"></div>
-        <div click-emit="note_mark:${note.id},success"></div>
-        <div click-emit="note_mark:${note.id},danger"></div>
-    </div>
-    <div class="note-editor"
-        contenteditable="true"
-        spellcheck="false"
-        note-editor-id="${note.id}"
-        style="width:${note.w}px;height:${note.h - 20}px"
-    >${note.msg}</div>`
+  // Built with DOM calls, not from html: a note's fields come from storage and sync, and its html is sanitized.
+  const controls = make('div', { 'class': 'note-controls', 'note-move-id': note.id })
+  controls.append(make('div', { 'class': 'note-remove', 'click-emit': `note_remove:${note.id}` }, '\u00d7'))
+
+  const rainbow = make('div', { class: 'note-rainbow' })
+
+  for (const status of ['primary', 'success', 'danger']) {
+    rainbow.append(make('div', { 'click-emit': `note_mark:${note.id},${status}` }))
+  }
+
+  const editor = make('div', {
+    'class': 'note-editor',
+    'contenteditable': 'true',
+    'spellcheck': 'false',
+    'note-editor-id': note.id,
+    'style': `width:${note.w}px;height:${note.h - 20}px`,
+  })
+  editor.append(sanitize(note.msg))
+
+  dom.append(controls, rainbow, editor)
 
   attachImages(dom, noter.imageUrls)
   noter.handleHashtag(dom)
@@ -1727,10 +1747,10 @@ const trimEnd = (parent, end) => {
 
 // A note's text without blank space at its start and end.
 const trimMessage = (msg) => {
-  const box = document.createElement('div')
-  box.innerHTML = msg
-  trimEnd(box, 'firstChild')
-  trimEnd(box, 'lastChild')
+  const box = document.createElement('template')
+  box.content.append(sanitize(msg))
+  trimEnd(box.content, 'firstChild')
+  trimEnd(box.content, 'lastChild')
   return box.innerHTML
 }
 
@@ -1816,7 +1836,7 @@ noter.sort = (screenWidth, screenHeight) => {
 
     if (!editor) {
       editor = probe.querySelector('.note-editor')
-      editor.innerHTML = msg
+      editor.replaceChildren(sanitize(msg))
       noter.handleHashtag(probe)
     }
 
