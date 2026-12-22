@@ -340,6 +340,12 @@ export const bootApp = async ({
       await app.click(item)
     },
 
+    // Open the settings panel through the click menu and click one of its items (a selector).
+    async setting(item) {
+      await app.menu('#menu_settings')
+      await app.click(item)
+    },
+
     // Switch this tab to `workspace` (-1 for the trash) through the click menu.
     async switchWorkspace(workspace) {
       await app.menu(`[click-emit="menu_workspace:${workspace}"]`)

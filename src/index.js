@@ -40,7 +40,10 @@ noter.boot()
 bookmark.boot()
 emitter.click()
 
-storage.config = { log_level: 'error', number_of_workspace: 2, ...storage.config }
+// The number of workspaces is fixed now (core/workspaces.js): the key it was set by goes.
+const config = { log_level: 'error', ...storage.config }
+delete config.number_of_workspace
+storage.config = config
 
 // A tab never opens on the trash.
 if (storage.workspace === -1) {

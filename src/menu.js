@@ -3,10 +3,10 @@
 // the workspaces (and the trash) to switch to, and quick actions: a new note where the menu was opened, sort, settings.
 import event from './core/event'
 import logger from './core/logger'
-import storage from './core/storage'
 import util from './core/util'
 import noter from './noter'
 import wallpaper from './wallpaper'
+import { WORKSPACES } from './core/workspaces'
 
 const TRASH = -1
 
@@ -55,7 +55,7 @@ menu.render = () => {
   window.menu_wall_active.disabled = !shown || (active && slots.filter((w) => w.active).length < 2)
 
   const current = noter.workspace
-  const workspaces = [...Array(storage.config?.number_of_workspace ?? 2).keys()]
+  const workspaces = [...Array(WORKSPACES).keys()]
 
   window.menu_workspaces.innerHTML =
     workspaces.map((workspace) => chip(workspace, workspace, current)).join('') +

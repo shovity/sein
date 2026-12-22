@@ -392,42 +392,201 @@ describe('bookmark', () => {
 })
 
 describe('setting', () => {
-  const settingBox = () => document.querySelector('#setting_box')
+  const panelOpen = () => document.querySelector('#setting').classList.contains('open')
   const configInput = () => document.querySelector('#setting_config_input')
+  const configStatus = () => document.querySelector('#setting_config_status')
+  const row = (key) => document.querySelector(`.setting-row[data-key="${key}"]`)
+  const input = (key) => row(key).querySelector('input')
+  const key = async (app, name, target = document.activeElement) => {
+    target.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+    await app.flush()
+  }
+  const change = async (app, key, value) => {
+    input(key).value = value
+    input(key).dispatchEvent(new window.Event('change', { bubbles: true }))
+    await app.flush()
+  }
 
-  it('opens with the current config and closes', async () => {
+  it('opens with the current config and closes on Escape', async () => {
     const app = await bootApp()
 
     await app.menu('#menu_settings')
-    expect(settingBox().classList.contains('hidden')).toBe(false)
+    expect(panelOpen()).toBe(true)
     expect(configInput().value).toBe(JSON.stringify(app.ls('config'), null, 2))
+    expect([...document.querySelectorAll('.setting-group')].map((el) => el.dataset.section)).toEqual([
+      'wallpaper',
+      'sync',
+      'data',
+      'advanced',
+    ])
 
-    await app.click('.setting-close')
-    expect(settingBox().classList.contains('hidden')).toBe(true)
+    await key(app, 'Escape')
+    expect(panelOpen()).toBe(false)
   })
 
-  it('saves a valid config', async () => {
+  it('closes on a click around the panel, not inside it', async () => {
     const app = await bootApp()
     await app.menu('#menu_settings')
 
-    configInput().value = '{"log_level":"debug","number_of_workspace":4}'
+    await app.click('#setting_box')
+    expect(panelOpen()).toBe(true)
+
+    await app.click('#setting')
+    expect(panelOpen()).toBe(false)
+  })
+
+  it('gives the focus back to the note it was in', async () => {
+    const note = makeNote({ msg: 'hello' })
+    const app = await bootApp({ chromeLocal: { notes: [note], version: NOW - DAY } })
+    const editor = document.querySelector(`[note-editor-id="${note.id}"]`)
+    editor.focus()
+
+    await app.menu('#menu_settings')
+    expect(document.activeElement).toBe(document.querySelector('#setting_box'))
+
+    await key(app, 'Escape')
+    expect(document.activeElement).toBe(editor)
+  })
+
+  it('Escape in an input leaves the input first, saving it', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    input('sync_server').focus()
+
+    await key(app, 'Escape')
+
+    expect(panelOpen()).toBe(true)
+    expect(document.activeElement).toBe(row('sync_server'))
+  })
+
+  it('saves a valid config, without an alert, and shows it in the rows', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+
+    configInput().value = '{"log_level":"debug","sync_url":"https://s.test/x#k"}'
     await app.click('[click-emit="setting_config_save"]')
 
-    expect(app.ls('config')).toEqual({ log_level: 'debug', number_of_workspace: 4 })
-    expect(window.alert).toHaveBeenCalledWith('Save config success')
+    expect(app.ls('config')).toEqual({ log_level: 'debug', sync_url: 'https://s.test/x#k' })
+    expect(window.alert).not.toHaveBeenCalled()
+    expect(configStatus().textContent).toBe('Saved')
+    expect(input('sync_server').value).toBe('https://s.test/x')
+    expect(input('sync_secret').value).toBe('k')
+    expect(row('log_level').querySelector('.on').textContent).toBe('debug')
   })
 
-  it('rejects an invalid config', async () => {
+  it.each([
+    ['{bad', /^Invalid JSON/],
+    ['[1]', /JSON object/],
+  ])('rejects the config %s next to the button', async (text, message) => {
     const app = await bootApp()
-    vi.spyOn(console, 'error').mockImplementation(() => {})
     await app.menu('#menu_settings')
     const before = app.ls('config')
 
-    configInput().value = '{bad'
+    configInput().value = text
     await app.click('[click-emit="setting_config_save"]')
 
     expect(app.ls('config')).toEqual(before)
-    expect(window.alert).toHaveBeenCalledWith('Parse and save config error')
+    expect(window.alert).not.toHaveBeenCalled()
+    expect(configStatus().textContent).toMatch(message)
+    expect(configStatus().classList.contains('error')).toBe(true)
+  })
+
+  it('splits sync_url into server and secret, and joins them back', async () => {
+    const app = await bootApp({ localStorage: { config: { log_level: 'error', sync_url: 'https://s.test/n#a#b' } } })
+    await app.menu('#menu_settings')
+
+    expect(input('sync_server').value).toBe('https://s.test/n')
+    expect(input('sync_secret').value).toBe('a#b')
+    expect(input('sync_secret').type).toBe('password')
+
+    await change(app, 'sync_secret', 'new')
+    expect(app.ls('config').sync_url).toBe('https://s.test/n#new')
+
+    await change(app, 'sync_server', ' https://t.test/n ')
+    expect(app.ls('config').sync_url).toBe('https://t.test/n#new')
+
+    // No server: sync is off, whatever the secret; the secret typed stays for a server entered later.
+    await change(app, 'sync_server', '')
+    expect(app.ls('config').sync_url).toBe('')
+    expect(row('sync_server').querySelector('small').textContent).toBe('Off: notes stay in this browser')
+
+    await change(app, 'sync_server', 'https://u.test')
+    expect(app.ls('config').sync_url).toBe('https://u.test#new')
+    expect(row('sync_server').querySelector('small').textContent).toMatch(/^Last push .+ · last pull .+/)
+  })
+
+  it('a server without a secret is stored without #', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+
+    await change(app, 'sync_server', 'https://s.test')
+
+    expect(app.ls('config').sync_url).toBe('https://s.test')
+  })
+
+  it('shows the secret on demand', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+
+    await app.click(row('sync_secret').querySelector('.setting-reveal'))
+
+    expect(input('sync_secret').type).toBe('text')
+  })
+
+  it('log level is saved and applied at once, by click or with the arrow keys', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+
+    const options = [...row('log_level').querySelectorAll('button')]
+    expect(options.map((el) => el.textContent)).toEqual(['error', 'warning', 'info', 'debug'])
+
+    await app.click(options[3])
+    expect(app.ls('config').log_level).toBe('debug')
+    debug.mockClear()
+    await app.menu('#menu_note_add')
+    expect(debug).toHaveBeenCalled()
+
+    await app.menu('#menu_settings')
+    row('log_level').focus()
+    await key(app, 'ArrowRight')
+    expect(app.ls('config').log_level).toBe('error')
+    await key(app, 'ArrowLeft')
+    expect(app.ls('config').log_level).toBe('debug')
+  })
+
+  it('arrow keys walk the rows, Enter runs an action', async () => {
+    const app = await bootApp()
+    const backup = vi.fn()
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(backup)
+    await app.menu('#menu_settings')
+
+    await key(app, 'ArrowDown')
+    expect(document.activeElement).toBe(row('wallpapers'))
+    await key(app, 'ArrowDown')
+    await key(app, 'ArrowDown')
+    await key(app, 'ArrowDown')
+    expect(document.activeElement).toBe(row('backup'))
+    await key(app, 'ArrowUp')
+    expect(document.activeElement).toBe(row('sync_secret'))
+    await key(app, 'ArrowDown')
+
+    await key(app, 'Enter')
+    await app.flush()
+    expect(backup).toHaveBeenCalled()
+  })
+
+  it('the raw config opens and closes from its row', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+
+    await app.click('.setting-config-head')
+    expect(document.querySelector('.setting-config').classList.contains('open')).toBe(true)
+    expect(document.activeElement).toBe(configInput())
+
+    await app.click('.setting-config-head')
+    expect(document.querySelector('.setting-config').classList.contains('open')).toBe(false)
   })
 
   it('toggles a wallpaper on', async () => {
@@ -440,18 +599,95 @@ describe('setting', () => {
     expect(app.chrome.storage.local.data.wallpapers[1].active).toBe(true)
     expect(app.ls('wallpapers')).toEqual([W0, { slot: 1, url: 'img/w1.jpg', video: 'video/w1.mp4', active: true }])
     expect(document.querySelector(tile).classList.contains('active')).toBe(true)
+    expect(document.querySelector('#setting_wall_count').textContent).toBe('· 2 in new tabs')
   })
 
   it('toggles an active wallpaper off', async () => {
     const app = await bootApp()
     await app.menu('#menu_settings')
+    await app.click('[click-emit="setting_wallpaper_toggle:1"]')
 
     const tile = '[click-emit="setting_wallpaper_toggle:0"]'
     await app.click(tile)
 
     expect(app.chrome.storage.local.data.wallpapers[0].active).toBe(false)
-    expect(app.ls('wallpapers')).toEqual([])
+    expect(app.ls('wallpapers')).toEqual([{ slot: 1, url: 'img/w1.jpg', video: 'video/w1.mp4', active: true }])
     expect(document.querySelector(tile).classList.contains('active')).toBe(false)
+  })
+
+  it('the last wallpaper in new tabs stays', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    const tile = '[click-emit="setting_wallpaper_toggle:0"]'
+    expect(document.querySelector(tile).classList.contains('locked')).toBe(true)
+    const writes = app.chrome.storage.local.writes.length
+
+    await app.click(tile)
+
+    expect(app.chrome.storage.local.data.wallpapers[0].active).toBe(true)
+    expect(app.chrome.storage.local.writes).toHaveLength(writes)
+    expect(document.querySelector(tile).classList.contains('active')).toBe(true)
+  })
+
+  it('marks the tile on screen and the videos; empty slots can only be filled', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    const tiles = [...document.querySelectorAll('.setting-tile')]
+
+    expect(tiles).toHaveLength(12)
+    expect(tiles[0].classList.contains('current')).toBe(true)
+    expect(tiles[0].querySelector('.setting-badge').textContent).toBe('VIDEO')
+    expect(tiles[0].querySelector('.setting-replace')).toBeNull()
+    expect(tiles[3].classList.contains('empty')).toBe(true)
+    expect(tiles[3].hasAttribute('click-emit')).toBe(false)
+    expect(tiles[3].querySelector('[click-emit="setting_wallpaper_edit:3"]')).not.toBeNull()
+  })
+
+  it('Enter on a tile toggles it, arrows walk the tiles', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    row('wallpapers').focus()
+
+    await key(app, 'ArrowRight')
+    expect(document.activeElement).toBe(document.querySelectorAll('.setting-tile')[0])
+    await key(app, 'ArrowRight')
+    await key(app, 'Enter')
+
+    expect(app.chrome.storage.local.data.wallpapers[1].active).toBe(true)
+  })
+
+  it('a file dropped on an editable tile replaces its wallpaper', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    const tile = document.querySelectorAll('.setting-tile')[4]
+    const file = new window.File(['png-bytes'], 'w.png', { type: 'image/png' })
+    const drop = new window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', { value: { types: ['Files'], files: [file] } })
+
+    tile.dispatchEvent(drop)
+    await app.waitFor(() => app.chrome.storage.local.data.wallpapers[4].media === true)
+
+    expect(drop.defaultPrevented).toBe(true)
+    expect(app.idb.get(4).image).toBe(file)
+    expect(tile.classList.contains('empty')).toBe(false)
+    expect(tile.getAttribute('click-emit')).toBe('setting_wallpaper_toggle:4')
+    expect(tile.querySelector('[click-emit="setting_wallpaper_edit:4"]').textContent).toBe('Replace')
+  })
+
+  it('a file dropped on a default tile is left to the browser', async () => {
+    const app = await bootApp()
+    await app.menu('#menu_settings')
+    const tile = document.querySelectorAll('.setting-tile')[1]
+    const drop = new window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: { types: ['Files'], files: [new window.File(['x'], 'w.png')] },
+    })
+
+    tile.dispatchEvent(drop)
+    await app.flush()
+
+    expect(drop.defaultPrevented).toBe(false)
+    expect(app.chrome.storage.local.data.wallpapers[1]).toEqual(DEFAULT_META[1])
   })
 
   it('uploads an image into an editable wallpaper slot', async () => {
@@ -513,7 +749,7 @@ describe('setting', () => {
       download = this.download
     })
 
-    await app.click('[click-emit="setting_backup"]')
+    await app.setting('[click-emit="setting_backup"]')
 
     const data = JSON.parse(await blob.text())
     expect(data.local).toEqual(app.chrome.storage.local.data)
@@ -528,7 +764,7 @@ describe('setting', () => {
     // jsdom cannot reload the page; restore ends with window.location.reload().
     vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    await app.click('[click-emit="setting_restore"]')
+    await app.setting('[click-emit="setting_restore"]')
     await app.waitFor(() => window.alert.mock.calls.length > 0)
 
     expect(window.alert).toHaveBeenCalledWith('Restore completed')
@@ -545,7 +781,7 @@ describe('setting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     window.alert.mockClear()
 
-    await app.click('[click-emit="setting_restore"]')
+    await app.setting('[click-emit="setting_restore"]')
     await app.waitFor(() => window.alert.mock.calls.length > 0)
   }
 
@@ -560,7 +796,7 @@ describe('setting', () => {
     })
     vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    await app.click('[click-emit="setting_backup"]')
+    await app.setting('[click-emit="setting_backup"]')
     await app.waitFor(() => blob)
 
     const data = JSON.parse(await blob.text())
@@ -641,7 +877,7 @@ describe('setting', () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       window.alert.mockClear()
 
-      await app.click('[click-emit="setting_restore"]')
+      await app.setting('[click-emit="setting_restore"]')
       await app.waitFor(() => window.alert.mock.calls.length > 0)
 
       expect(window.alert).toHaveBeenCalledWith('Invalid backup file')
@@ -665,7 +901,7 @@ describe('setting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     window.alert.mockClear()
 
-    await app.click('[click-emit="setting_restore"]')
+    await app.setting('[click-emit="setting_restore"]')
     await app.waitFor(() => window.alert.mock.calls.length > 0)
 
     expect(window.alert).toHaveBeenCalledWith('Invalid backup file')
@@ -721,7 +957,7 @@ describe('setting', () => {
     })
     vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    await app.click('[click-emit="setting_backup"]')
+    await app.setting('[click-emit="setting_backup"]')
     await app.waitFor(() => blob)
 
     const data = JSON.parse(await blob.text())
@@ -870,7 +1106,7 @@ describe('setting', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const backup = captureBackup()
 
-    await app.click('[click-emit="setting_backup"]')
+    await app.setting('[click-emit="setting_backup"]')
     await app.waitFor(() => backup.blob)
 
     const data = JSON.parse(await backup.blob.text())
@@ -909,7 +1145,7 @@ describe('setting', () => {
     app.indexedDB.closeAbnormally(app.indexedDB.connections[0], fire)
     await app.menu('#menu_settings')
 
-    const preview = document.querySelectorAll('.settings-wall-pre')[3]
+    const preview = document.querySelectorAll('.setting-tile')[3]
     const url = preview.style.backgroundImage.match(/url\("?([^")]+)"?\)/)[1]
     expect(app.objectUrls.get(url)).toBe(image)
     expect(app.indexedDB.connections).toHaveLength(2)
@@ -974,7 +1210,7 @@ describe('config and logging', () => {
       'config',
     )
     // CURRENT BEHAVIOR: the broken config (and any sync_url in it) is silently overwritten with the defaults.
-    expect(app.ls('config')).toEqual({ log_level: 'error', number_of_workspace: 2 })
+    expect(app.ls('config')).toEqual({ log_level: 'error' })
   })
 
   it('log_level debug logs note saves', async () => {

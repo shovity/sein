@@ -6,6 +6,7 @@ import modal from './modal'
 import preload from './core/preload'
 import images from './core/images'
 import noteIndex from './core/noteIndex'
+import { WORKSPACES } from './core/workspaces'
 import { dataUrlToBlob, blobToDataUrl } from './core/dataUrl'
 import { imageRefs, extractImages, serialize, attachImages, inlineImages } from './core/noteHtml'
 
@@ -254,8 +255,7 @@ noter.load = async (local) => {
   noter.saved = new Map(noter.notes.map((note) => [String(note.id), note.updatedAt]))
 
   // Every note has been read: every workspace is loaded.
-  const count = storage.config?.number_of_workspace ?? 2
-  noter.loaded = new Set([TRASH, ...Array(count).keys(), ...noter.notes.map((note) => note.workspace)])
+  noter.loaded = new Set([TRASH, ...Array(WORKSPACES).keys(), ...noter.notes.map((note) => note.workspace)])
 
   // Show the notes first: a failing migration write must not leave the board empty. Their images come with them.
   const workspace = currentWorkspace()
@@ -519,9 +519,10 @@ const reconcile = async () => {
 
 // After the first render: load the other workspaces (never the trash, read only when shown), then check the index.
 const background = async () => {
-  const count = storage.config?.number_of_workspace ?? 2
   const indexed = [...noteIndex.entries().values()].map((entry) => entry.w)
-  const workspaces = [...new Set([...Array(count).keys(), ...indexed])].filter((w) => w !== TRASH).sort((a, b) => a - b)
+  const workspaces = [...new Set([...Array(WORKSPACES).keys(), ...indexed])]
+    .filter((w) => w !== TRASH)
+    .sort((a, b) => a - b)
 
   for (const workspace of workspaces) {
     try {

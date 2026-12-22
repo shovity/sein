@@ -390,6 +390,10 @@ describe('palette: search', () => {
       'Settings',
       'Workspace 0',
       'Workspace 1',
+      'Workspace 2',
+      'Workspace 3',
+      'Workspace 4',
+      'Workspace 5',
       'Trash',
       'Next wallpaper',
       'Previous wallpaper',
@@ -397,7 +401,7 @@ describe('palette: search', () => {
     ])
 
     await type(app, '>work')
-    expect(titles()).toEqual(['Workspace 0', 'Workspace 1'])
+    expect(titles()).toEqual(['Workspace 0', 'Workspace 1', 'Workspace 2', 'Workspace 3', 'Workspace 4', 'Workspace 5'])
   })
 
   it('follows the notes in memory', async () => {
@@ -545,7 +549,7 @@ describe('palette: actions', () => {
 
     await search(app, '>settings')
     await choose(app, 'Settings')
-    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(false)
+    expect(document.querySelector('#setting').classList.contains('open')).toBe(true)
   })
 
   it('Next and Previous wallpaper slide through the wallpapers', async () => {
@@ -593,12 +597,12 @@ describe('palette: review fixes', () => {
   it('opening closes the Settings panel', async () => {
     const app = await boot()
     await app.menu('#menu_settings')
-    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(false)
+    expect(document.querySelector('#setting').classList.contains('open')).toBe(true)
 
     await open(app)
 
     expect(paletteOpen()).toBe(true)
-    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(true)
+    expect(document.querySelector('#setting').classList.contains('open')).toBe(false)
   })
 
   it('Escape puts the caret back where it was in the note', async () => {

@@ -5,3 +5,6 @@ coverage
 
 # Packaged extension zips for the Chrome Web Store
 release/
+
+# Brainstorming mockups
+.superpowers/

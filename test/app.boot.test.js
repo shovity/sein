@@ -6,14 +6,14 @@ describe('app boot', () => {
   it('boots with empty storage and merges default config', async () => {
     const app = await bootApp()
 
-    expect(app.ls('config')).toEqual({ log_level: 'error', number_of_workspace: 2 })
+    expect(app.ls('config')).toEqual({ log_level: 'error' })
     expect(app.renderedNoteIds()).toEqual([])
   })
 
-  it('keeps existing config values when merging defaults', async () => {
+  it('keeps existing config values when merging defaults, and drops number_of_workspace', async () => {
     const app = await bootApp({ localStorage: { config: { number_of_workspace: 3, sync_url: '' } } })
 
-    expect(app.ls('config')).toEqual({ log_level: 'error', number_of_workspace: 3, sync_url: '' })
+    expect(app.ls('config')).toEqual({ log_level: 'error', sync_url: '' })
   })
 
   it('renders notes of workspace 0 from chrome.storage.local', async () => {

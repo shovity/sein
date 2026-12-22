@@ -2,10 +2,10 @@
 // workspace but the trash (in memory, see noter.loadAll), and the click menu's commands.
 import event from './core/event'
 import logger from './core/logger'
-import storage from './core/storage'
 import { match, normalize, highlight, prepare } from './core/match'
 import menu from './menu'
 import noter from './noter'
+import { WORKSPACES } from './core/workspaces'
 
 const TRASH = -1
 
@@ -136,13 +136,11 @@ const searchableNotes = () =>
     .filter((item) => item.title)
 
 const commands = () => {
-  const count = storage.config?.number_of_workspace ?? 2
-
   return [
     { id: 'note_add', title: 'New note' },
     { id: 'sort', title: 'Sort notes' },
     { id: 'settings', title: 'Settings' },
-    ...[...Array(count).keys()].map((n) => ({ id: `workspace:${n}`, title: `Workspace ${n}` })),
+    ...[...Array(WORKSPACES).keys()].map((n) => ({ id: `workspace:${n}`, title: `Workspace ${n}` })),
     { id: `workspace:${TRASH}`, title: 'Trash' },
     { id: 'wallpaper:1', title: 'Next wallpaper' },
     { id: 'wallpaper:-1', title: 'Previous wallpaper' },

@@ -106,6 +106,7 @@ describe('click menu', () => {
     const trashed = makeNote({ workspace: -1, removeAt: NOW - DAY })
     const app = await boot({
       chromeLocal: { notes: [n0, n2, trashed], version: NOW - DAY },
+      // A key from when the number of workspaces could be set: there are always 6 now.
       localStorage: { config: { log_level: 'error', number_of_workspace: 3 }, workspace: 0 },
     })
 
@@ -114,6 +115,9 @@ describe('click menu', () => {
       ['0', true],
       ['1', false],
       ['2', false],
+      ['3', false],
+      ['4', false],
+      ['5', false],
       ['Trash 1', false],
     ])
 
@@ -126,7 +130,7 @@ describe('click menu', () => {
     await app.click('[click-emit="menu_workspace:-1"]')
     expect(app.ls('workspace')).toBe(-1)
     expect(app.renderedNoteIds()).toEqual([trashed.id])
-    expect(chips()[3]).toEqual(['Trash 1', true])
+    expect(chips()[6]).toEqual(['Trash 1', true])
   })
 
   it('counts the trash from the index before the trash is read', async () => {
@@ -197,7 +201,7 @@ describe('click menu', () => {
     await openAt(app, '#wall_video', 100, 100)
     await app.click('#menu_settings')
     expect(isOpen()).toBe(false)
-    expect(document.querySelector('#setting_box').classList.contains('hidden')).toBe(false)
+    expect(document.querySelector('#setting').classList.contains('open')).toBe(true)
   })
 
   describe('wallpaper', () => {
