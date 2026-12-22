@@ -11,13 +11,6 @@
     "newtab": "index.html"
   },
   "permissions": ["bookmarks", "topSites", "storage", "favicon", "unlimitedStorage"],
-  "web_accessible_resources": [
-    {
-      "resources": ["_favicon/*"],
-      "matches": ["<all_urls>"],
-      "extension_ids": ["*"]
-    }
-  ],
   "manifest_version": 3,
   "minimum_chrome_version": "130"
 }
