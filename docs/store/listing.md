@@ -64,7 +64,8 @@ SETTINGS
 YOUR DATA STAYS WITH YOU
 • Notes, wallpapers and settings are stored locally in your browser.
 • No account, no ads, no analytics, no tracking.
-• Nothing is sent anywhere unless you set up your own sync server.
+• Nothing is sent anywhere unless you set up your own sync server. (An image copied from a web page together with
+  its text stays a link to that page's image, which the browser loads from that site, as it does on the page.)
 ```
 
 **Screenshots** (1280x800, from `yarn screenshots`, in `release/screenshots/`), in this order:
