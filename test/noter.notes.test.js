@@ -211,6 +211,21 @@ describe('note lifecycle', () => {
     expect(stored(app, note.id).msg).toBe('Hi sir, Bob &lt;3')
   })
 
+  it('text expansion puts the editor html back through sanitize', async () => {
+    const note = makeNote({ msg: '' })
+    const app = await boot([note])
+
+    // Html that reached the editor without sanitize (a paste is the browser's own insert).
+    const html = '<img src="x.png" onerror="alert(1)"><a href="javascript:alert(1)">a</a>date='
+    await app.typeInNote(note.id, html, '=')
+    await app.typeInNote(note.id, `${html}=`, '=')
+
+    const editor = editorOf(app, note.id)
+    expect(editor.querySelector('[onerror]')).toBeNull()
+    expect(editor.querySelector('a').hasAttribute('href')).toBe(false)
+    expect(editor.textContent).toContain(new Date(NOW).toLocaleDateString())
+  })
+
   it('mark toggles status', async () => {
     const note = makeNote()
     const app = await boot([note])

@@ -765,7 +765,8 @@ noter.handleEqcode = (editor) => {
 
     if (result) {
       const codeValue = result.slice(1).reduce((text, group) => text.replace('$', group), value)
-      editor.innerHTML = string.replace(regex, codeValue)
+      // Re-parsed html is data like any note html: it goes back through sanitize, never straight into innerHTML.
+      editor.replaceChildren(sanitize(string.replace(regex, codeValue)))
     }
   }
 
