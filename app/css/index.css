@@ -978,10 +978,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-radius: 16px;
-  background: #242b34;
-  border: 1px solid #333c47;
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+  /* The surface of the command palette. */
+  border-radius: 14px;
+  background: rgba(30, 34, 40, 0.82);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
   color: #e8eaed;
   font-size: 13px;
   user-select: none;
@@ -1003,9 +1005,10 @@ body {
   position: relative;
   aspect-ratio: 16 / 9;
   margin-bottom: 4px;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   background: #3d5a78 center / cover no-repeat;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .menu-wall-bar {
@@ -1017,7 +1020,8 @@ body {
   align-items: center;
   gap: 6px;
   padding: 8px;
-  background: rgba(10, 14, 18, 0.55);
+  background: rgba(30, 34, 40, 0.72);
+  backdrop-filter: blur(12px);
 }
 
 .menu-wall-title {
@@ -1027,7 +1031,7 @@ body {
 }
 
 #menu_wall_label {
-  color: #b6bec7;
+  color: #8e98a3;
 }
 
 #menu_wall_prev,
@@ -1035,28 +1039,28 @@ body {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
   font-size: 16px;
   line-height: 1;
 }
 
 #menu_wall_prev:hover:enabled,
 #menu_wall_next:hover:enabled {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .menu-heading {
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   color: #8e98a3;
+  padding: 4px 2px 0;
 }
 
 #menu_workspaces {
   display: flex;
   gap: 6px;
-  margin-bottom: 4px;
 }
 
 /* The workspace chips share the width of New note below them, the trash that of the two icon buttons. */
@@ -1071,7 +1075,7 @@ body {
   min-width: 32px;
   padding: 0 8px;
   border-radius: 8px;
-  background: #313945;
+  background: rgba(255, 255, 255, 0.05);
   font-size: 12px;
   font-weight: 500;
   display: flex;
@@ -1081,10 +1085,17 @@ body {
 }
 
 .menu-chip:hover {
-  background: #3c4552;
+  background: rgba(255, 255, 255, 0.1);
 }
 
-#menu_click .menu-chip.active,
+/* The current workspace, marked like the palette's selected row. */
+#menu_click .menu-chip.active {
+  background: rgba(122, 167, 255, 0.18);
+  box-shadow: inset 0 -2px #7aa7ff;
+  color: #e8eaed;
+  font-weight: 600;
+}
+
 #menu_click .menu-primary {
   background: #7aa7ff;
   color: #0d1a33;
@@ -1098,9 +1109,13 @@ body {
   margin-left: 2px;
 }
 
+/* Below a rule, like the palette's footer. */
 .menu-actions {
   display: flex;
   gap: 8px;
+  margin: 4px -12px -12px;
+  padding: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .menu-primary {
@@ -1121,14 +1136,24 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 10px;
-  background: #313945;
+  background: rgba(255, 255, 255, 0.05);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .menu-icon:hover {
-  background: #3c4552;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* Muted like the palette's icons (after #menu_click button, which sets color: inherit). */
+#menu_click .menu-chip,
+#menu_click .menu-icon {
+  color: #c6ccd3;
+}
+
+#menu_click .menu-icon:hover {
+  color: #e8eaed;
 }
 
 #menu_wall_active {
