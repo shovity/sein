@@ -1055,9 +1055,15 @@ body {
 
 #menu_workspaces {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 4px;
+}
+
+/* The workspace chips share the width of New note below them, the trash that of the two icon buttons. */
+#menu_workspaces .menu-chip:not(.menu-trash) {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
 }
 
 .menu-chip {
@@ -1086,7 +1092,10 @@ body {
 }
 
 .menu-trash {
-  margin-left: auto;
+  flex: none;
+  /* Two .menu-icon (40px) and the gap between them; 2px more than the chip gap, as .menu-actions has 8px. */
+  min-width: 88px;
+  margin-left: 2px;
 }
 
 .menu-actions {
