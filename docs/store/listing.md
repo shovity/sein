@@ -143,4 +143,5 @@ Then tick all three certifications:
 - I do not use or transfer user data for purposes that are unrelated to my item's single purpose.
 - I do not use or transfer user data to determine creditworthiness or for lending purposes.
 
-**Privacy policy URL:** the public URL of the published `docs/store/privacy-policy.html`.
+**Privacy policy URL:** `https://claude.ai/artifact/LWoxtwPNdSdW4FZcuRoq32`, the public claude.ai artifact that
+`docs/store/privacy-policy.html` is published to (step 5 of the `sein-package` skill).

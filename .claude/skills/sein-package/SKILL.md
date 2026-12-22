@@ -13,7 +13,8 @@ publishes** (Claude has no dashboard access).
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Version                                                                    | `app/manifest.json` `version` and `package.json` `version` (always equal) |
 | Store text (summary, description, test instructions, privacy, permissions) | `docs/store/listing.md`                                                   |
-| Privacy policy (published page)                                            | `docs/store/privacy-policy.html`                                          |
+| Privacy policy (source)                                                    | `docs/store/privacy-policy.html`                                          |
+| Privacy policy (public page, the dashboard's Privacy policy URL)           | claude.ai artifact `9e072573-1a52-4ee8-9ecd-b320e321d325` (step 5)        |
 | One record per uploaded version                                            | `docs/store/releases/<version>.md`                                        |
 | Zip                                                                        | `release/sein-<version>.zip` from `yarn package` (gitignored)             |
 | Screenshots and promo tiles                                                | `release/screenshots/` from `yarn screenshots` (gitignored)               |
@@ -152,6 +153,13 @@ go into the dashboard (step 6).
 5. In the record, fill in **Commit** and **Listing** with the release commit's short hash, set Status to
    `ready to upload`, and commit (`docs(release): <version> ready`). The zip stays valid: it holds `app/`, which
    this commit does not touch.
+6. **Publish the privacy policy** to its public artifact, never to a new one (the dashboard's Privacy policy URL
+   points at it): `https://claude.ai/artifact/LWoxtwPNdSdW4FZcuRoq32`, slug `9e072573-1a52-4ee8-9ecd-b320e321d325`.
+   `list_files` gives the live `index.html` sha256: when it differs from `sha256sum docs/store/privacy-policy.html`,
+   republish the file with `publish_files` (slug, `base_version` from `list_files`, `shared_live: "public"`,
+   `artifact_title: "SEIN privacy policy"`, label `<version>`). First look for the live sha256 among the committed
+   versions of the file (`git log --format=%h -- docs/store/privacy-policy.html`, then `git show <h>:<path> | sha256sum`):
+   when none has it, the page was edited outside the repo, so read it and ask the user before replacing it.
 
 ### 6. Publish sheet
 
@@ -163,7 +171,8 @@ End with one message the user can work from, in this order:
    **Listing** commit of the last upload (`git diff <that commit> HEAD -- docs/store/listing.md`); when it is
    "none", every field counts as changed. The others: "unchanged".
 4. **Notes for the reviewer** (Test instructions tab, after the instructions), if any.
-5. **After the upload**: when the user says it is uploaded, `git tag v<version> <commit>` and set Status to
+5. **Privacy policy**: the artifact URL, and whether this release republished it.
+6. **After the upload**: when the user says it is uploaded, `git tag v<version> <commit>` and set Status to
    `uploaded` (commit); push master and the tag only when asked. When the store answers, set Status to `published`,
    or to `rejected` with a Rejection section.
 
@@ -181,4 +190,5 @@ End with one message the user can work from, in this order:
 | Copying commit titles into "What's new"                     | User-visible outcomes in plain words                          |
 | Judging test steps on your own profile                      | Walk them as a fresh profile: one wallpaper, few bookmarks    |
 | Answering a remote-code rejection with an appeal only       | Fix the cited code, add a test, resubmit with a reviewer note |
+| Publishing the privacy policy as a new artifact             | Republish the existing public one: the store links to it      |
 | Screenshots edited or taken by hand                         | `yarn screenshots`, so the next release can redo them         |
