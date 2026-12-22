@@ -1088,11 +1088,11 @@ body {
   background: rgba(255, 255, 255, 0.1);
 }
 
-/* The current workspace, marked like the palette's selected row. */
+/* The current workspace: an accent ring. */
 #menu_click .menu-chip.active {
-  background: rgba(122, 167, 255, 0.18);
-  box-shadow: inset 0 -2px #7aa7ff;
-  color: #e8eaed;
+  background: rgba(122, 167, 255, 0.1);
+  box-shadow: inset 0 0 0 1.5px #7aa7ff;
+  color: #cfe0ff;
   font-weight: 600;
 }
 
