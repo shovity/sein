@@ -105,6 +105,22 @@ describe('other note fields shown as html', () => {
 })
 
 describe('more html sinks', () => {
+  it('drops xlink:href, entity-encoded script urls, srcdoc and formaction', async () => {
+    const note = makeNote({
+      msg:
+        '<svg><a xlink:href="javascript:alert(1)"><text>s</text></a></svg>' +
+        '<a href="&#106;avascript&#58;alert(2)">e</a><a href="java&#x0A;script:alert(3)">w</a>' +
+        '<div srcdoc="<script>alert(4)</script>">d</div><span formaction="javascript:alert(5)">f</span>',
+    })
+    const app = await boot([note])
+    const editor = editorOf(app, note.id)
+
+    expect(editor.querySelector('svg a').attributes).toHaveLength(0)
+    expect([...editor.querySelectorAll(':scope > a')].map((a) => a.getAttribute('href'))).toEqual([null, null])
+    expect(editor.querySelector('div').hasAttribute('srcdoc')).toBe(false)
+    expect(editor.querySelector('span').hasAttribute('formaction')).toBe(false)
+  })
+
   it('drops SVG animation that could set a link to a script url', async () => {
     const note = makeNote({
       msg: '<svg><a><animate attributeName="href" values="javascript:alert(1)"></animate><set attributeName="href" to="javascript:alert(2)"></set><text>x</text></a></svg>',
