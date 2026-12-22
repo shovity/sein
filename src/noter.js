@@ -2050,7 +2050,10 @@ noter.boot = () => {
 
   window.note_box.addEventListener('click', ({ target }) => {
     if (target.tagName === 'IMG') {
-      modal.show(`<img src="${target.src}" style="max-width: calc(100vw - 50px)">`)
+      const img = document.createElement('img')
+      img.src = target.src
+      img.style.maxWidth = 'calc(100vw - 50px)'
+      modal.show(img)
     }
   })
 

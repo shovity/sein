@@ -4,8 +4,9 @@ modal.hide = () => {
   window.modal.classList.remove('modal-show')
 }
 
-modal.show = (content) => {
-  window.modal_content.innerHTML = content
+// Shows `node` (an element, never html: what the modal shows comes from notes, which are data).
+modal.show = (node) => {
+  window.modal_content.replaceChildren(node)
   window.modal.classList.add('modal-show')
 }
 

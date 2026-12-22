@@ -71,3 +71,35 @@ describe('bookmark html', () => {
     expect(document.querySelector('#bookmark_bar .title img')).toBeNull()
   })
 })
+
+describe('other note fields shown as html', () => {
+  it('the image viewer shows the image, never markup from its url', async () => {
+    const note = makeNote({ msg: `<img src='x:"><b id="injected">x</b>'>` })
+    const app = await boot([note])
+
+    await app.click(`#noteid_${note.id} .note-editor img`)
+
+    expect(document.querySelector('#modal').classList.contains('modal-show')).toBe(true)
+    expect(document.querySelectorAll('#modal_content > *')).toHaveLength(1)
+    expect(document.querySelector('#injected')).toBeNull()
+  })
+
+  it("the palette escapes a note's workspace", async () => {
+    const note = makeNote({ msg: 'findme', workspace: '0<b id="injected">' })
+    const app = await boot([note], { localStorage: { last_clear_trash: NOW, workspace: 0 } })
+
+    window.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true }),
+    )
+    await app.flush()
+    const input = document.querySelector('#palette_input')
+    input.value = 'findme'
+    input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await app.flush()
+
+    const row = document.querySelector('#palette_list .palette-item[data-kind="note"]')
+    expect(row).not.toBeNull()
+    expect(row.textContent).toContain('WS 0<b id="injected">')
+    expect(document.querySelector('#injected')).toBeNull()
+  })
+})

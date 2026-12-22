@@ -188,7 +188,7 @@ const noteRow = ({ note, title: text, text: body }, found) => ({
   id: String(note.id),
   title: title(text, found),
   snippet: found?.field === 1 ? snippet(body, found.ranges) : '',
-  sub: `WS ${note.workspace}`,
+  sub: escapeHtml(`WS ${note.workspace}`),
   icon: ICON_NOTE,
 })
 
