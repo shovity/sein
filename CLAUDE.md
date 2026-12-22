@@ -15,9 +15,13 @@ yarn lint     # eslint . --fix
 yarn format   # prettier --write .
 yarn test     # vitest run (jsdom)
 yarn coverage # tests + V8 coverage of src/ (text summary, HTML in coverage/)
+yarn package  # store zip: version, lint, tests, production build, remote-code check -> release/sein-<version>.zip
+yarn screenshots # store images of the current build (headless Chrome, demo data) -> release/screenshots/
 ```
 
 `yarn test` runs the Vitest + jsdom suite in `test/`. The tests are characterization tests: they pin the current behavior as a safety net for refactoring. Each test boots the real app through `test/helpers/bootApp.js`, which loads the markup of `app/index.html`, installs fake `chrome` (`fakeChrome.js`), `fetch` (`fakeFetch.js`) and `indexedDB` (`fakeIndexedDB.js`) objects with fake timers, stubs `URL.createObjectURL`, and imports `src/index.js`. The fake IndexedDB keeps Blobs by reference (no structured clone, unless a test opts in with `cloneReads`) and calls back on microtasks. The `media` seed option of `bootApp` pre-fills the `media` store, and the `images` seed pre-fills the `images` store (database v2; without either seed the app's own upgrade path runs). `app.images` exposes the `images` store. `chrome.storage.local.writes` records each `set`/`remove` (`{ op, keys }`) so tests can check which keys were written, `chrome.storage.local.reads` records each `get` (`{ keys }`), and the fake has `getKeys`. `chrome.tabs.opened` records each `tabs.update`/`tabs.create` (`{ op, ...props }`). `app.openMenu(x, y)`, `app.menu(item, x, y)` and `app.switchWorkspace(n)` go through the click menu (opening it reads the `wallpapers` key); `app.setting(item)` opens the settings through it and clicks an item of the panel. Tests act and assert only through the DOM, `chrome.storage.local`, localStorage, the fake IndexedDB and recorded requests, and never import internal modules, so internals can change freely. Behavior that looks like a bug but is pinned as-is carries a `// CURRENT BEHAVIOR:` comment. jsdom under Vitest has no `window.<id>` named access, so `bootApp` defines those getters itself. An unexpected `console.error` (the app's `logger.error`) fails the test (`test/helpers/setup.js`); a test that expects one stubs `console.error` itself. `test/harness.test.js` checks the harness against browser behavior the app relies on.
+
+A release for the Chrome Web Store follows the `sein-package` skill (`.claude/skills/sein-package/SKILL.md`): store text in `docs/store/listing.md`, one record per version in `docs/store/releases/`, a `v<version>` tag per uploaded version.
 
 To try changes by hand, load the `app/` directory as an unpacked extension in `chrome://extensions` and reload it after a build.
 
