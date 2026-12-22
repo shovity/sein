@@ -33,11 +33,12 @@ HOW TO USE
 STICKY NOTES
 • Add, edit, drag and resize notes right on the new tab page. Every keystroke is saved at once.
 • Paste images into a note.
-• Mark a note with a colour using the dots on its left edge; write #mono in it for a monospace font.
+• Mark a note with a colour using the bars on its left edge (click again to clear); write #mono in it for a
+  monospace font.
 • Six workspaces to keep notes apart, switched from the menu.
 • Deleted notes go to the trash and are removed for good after 30 days.
 • Sort arranges the notes of a workspace to fill the screen; hold it and drag to choose the area.
-• Short snippets expand as you type: date==, time==, now==.
+• Short snippets expand as you type: date==, time== and now== insert the date and time.
 • Notes stay in step across all your open tabs.
 
 SEARCH (Ctrl+P)
@@ -46,13 +47,13 @@ SEARCH (Ctrl+P)
 • Enter opens a site here, Ctrl+Enter in a new tab; a note opens in its workspace.
 
 WALLPAPERS
-• A random wallpaper on every new tab, from up to 12 slots; three come with the extension, each with a looping video.
-• Flip through them from the menu, and tick the ones new tabs may show.
+• Up to 12 wallpapers; three come with the extension, each with a looping video.
+• Flip through them from the menu, and tick the ones new tabs may show: each new tab picks one of them at random.
 • Upload your own image or video in Settings. Images are cropped to your screen and stored as WebP to stay small.
 
 SITES AND BOOKMARKS
-• Your most visited sites and bookmarks, with their icons, grouped by folder; a folder stays open or closed as you
-  left it.
+• Your most visited sites and the Bookmarks bar, with their icons, grouped by folder; a folder stays open or closed
+  as you left it. Ctrl+P searches all your bookmarks.
 • The list updates as soon as you change your bookmarks.
 
 SETTINGS
@@ -83,11 +84,13 @@ No account or login is needed. Open a new tab after installing.
 
 1. Menu: right-click anywhere on the empty background (not on a note). A menu opens with the wallpaper, the
    workspaces (0 to 5 and Trash), New note, Sort (grid icon) and Settings (gear icon).
-2. Notes: click New note in that menu. A note appears where you clicked; type in it. Drag the bar above it to move
-   it, drag its bottom-right corner to resize it, click × on it to delete it (it goes to the Trash workspace).
+2. Notes: click New note in that menu. A note appears where you clicked; type in it. Hover over the note: drag the bar
+   that appears along its top edge to move it, drag its bottom-right corner to resize it, click × at the right end of
+   that bar to delete it (a note with text goes to the Trash workspace, an empty one is deleted).
 3. Search: press Ctrl+P. Type part of a bookmark or note title; Enter opens it. Type > to list the commands.
 4. Bookmarks and most visited sites: move the mouse to the right edge of the screen; a panel slides out. On a fresh
-   profile it lists only what the profile has, so add a bookmark or visit a few sites first.
+   profile it lists only what the profile has, so add a bookmark to the Bookmarks bar or visit a few
+   sites first.
 5. Wallpaper: in the right-click menu, the arrows switch the wallpaper and the tick offers it to new tabs.
    In Settings, click a wallpaper tile to turn it on or off, or the + of an empty tile to upload an image or video.
 6. Backup / Restore: in Settings, "Backup data" downloads a JSON file, "Restore from file" loads it back.
